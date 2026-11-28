@@ -153,6 +153,10 @@ export class PanelView extends ItemView {
         void this.plugin.openSessionInChat(id);
         this.collapse();
       },
+      onOpenInNewTab: (id) => {
+        void this.plugin.openSessionInNewTab(id);
+        this.collapse();
+      },
       renameSession: (id, name) =>
         this.plugin.getClient(this.focusedInstanceId()).renameSession(id, name),
       deleteSession: (id) => this.deleteSession(id),

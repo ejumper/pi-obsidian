@@ -82,6 +82,7 @@ export class SessionList {
   readonly el: HTMLElement;
   private readonly app: App;
   private readonly onOpen: (sessionId: string) => void;
+  private readonly onOpenInNewTab: (sessionId: string) => void;
   private readonly renameSession: (id: string, name: string) => Promise<void>;
   private readonly deleteSession: (id: string) => Promise<void>;
   private readonly onSessionsChanged: () => void;
@@ -89,12 +90,14 @@ export class SessionList {
   constructor(opts: {
     app: App;
     onOpen: (sessionId: string) => void;
+    onOpenInNewTab?: (sessionId: string) => void;
     renameSession: (id: string, name: string) => Promise<void>;
     deleteSession: (id: string) => Promise<void>;
     onSessionsChanged: () => void;
   }) {
     this.app = opts.app;
     this.onOpen = opts.onOpen;
+    this.onOpenInNewTab = opts.onOpenInNewTab ?? (() => {});
     this.renameSession = opts.renameSession;
     this.deleteSession = opts.deleteSession;
     this.onSessionsChanged = opts.onSessionsChanged;
@@ -295,6 +298,15 @@ export class SessionList {
     title: HTMLElement
   ): Menu {
     const menu = new Menu();
+    // 0.5.37 (user spec): "open in new tab" — open alongside instead of
+    // replacing the focused tab's session. First, matching the file-explorer
+    // menu's open-actions-before-rename order.
+    menu.addItem((item) =>
+      item
+        .setTitle("Open in new tab")
+        .setIcon("plus")
+        .onClick(() => this.onOpenInNewTab(session.id))
+    );
     menu.addItem((item) =>
       item
         .setTitle("Rename")

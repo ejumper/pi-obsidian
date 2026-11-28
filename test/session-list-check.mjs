@@ -135,5 +135,22 @@ if (failures !== 0) process.exit(1);
   ok(threw !== null && !/Spread syntax/.test(threw.message), "no raw spread TypeError leaks to the notice");
 }
 
+// 0.5.37 — the row menu offers "Open in new tab" (long-press/right-click) and
+// routes it to the new-tab open instead of replacing the focused tab's session.
+{
+  const opened = [];
+  const realNewTab = plugin.openSessionInNewTab;
+  plugin.openSessionInNewTab = async (id) => { opened.push(id); };
+  const menu = panel.list.buildSessionMenu(fakeSessions(1)[0], "display", null, null);
+  const titles = menu.items.map((i) => i.title);
+  ok(titles[0] === "Open in new tab",
+    `row menu leads with "Open in new tab" (got ${JSON.stringify(titles)})`);
+  menu.items[0].handler();
+  await tick();
+  ok(opened.includes("sess-0000"),
+    `"Open in new tab" routes to the new-tab open (got ${JSON.stringify(opened)})`);
+  plugin.openSessionInNewTab = realNewTab;
+}
+
 console.log(failures === 0 ? "client checks: all green" : `client checks: ${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

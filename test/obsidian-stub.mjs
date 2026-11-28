@@ -192,7 +192,24 @@ export class Plugin extends Component {
   async loadData() { return null; }
   async saveData() {}
 }
-export class Menu { addItem() { return this; } addSeparator() { return this; } showAtMouseEvent() {} }
+export class Menu {
+  constructor() { this.items = []; }
+  addItem(cb) {
+    const item = {
+      title: "",
+      handler: null,
+      setTitle(t) { this.title = t; return this; },
+      setIcon() { return this; },
+      onClick(fn) { this.handler = fn; return this; },
+    };
+    cb(item);
+    this.items.push(item);
+    return this;
+  }
+  addSeparator() { return this; }
+  showAtMouseEvent() {}
+  showAtPosition() {}
+}
 export class Notice {
   static messages = [];
   constructor(message, _timeout) {

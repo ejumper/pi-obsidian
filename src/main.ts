@@ -301,6 +301,23 @@ export default class PiPlugin extends Plugin {
     await this.withChatView((view) => view.openSessionById(id));
   }
 
+  /** Open a session in a FRESH tab (0.5.37, session-list "Open in new tab") —
+   *  never replaces the focused tab's session. The new tab binds to the
+   *  focused tab's instance (the session lives on that machine), falling back
+   *  to the normal new-tab binding when no pi tab is focused. The open runs
+   *  through the guarded funnel, so the terminal-claim modal applies here too. */
+  async openSessionInNewTab(id: string): Promise<void> {
+    const source = this.attachedActiveChatView();
+    const leaf = this.app.workspace.getLeaf("tab");
+    await leaf.setViewState({ type: VIEW_TYPE_PI_CHAT, active: true });
+    const view = leaf.view;
+    if (!(view instanceof ChatView)) return;
+    const instanceId = source?.getInstanceId();
+    if (instanceId) view.setInstance(instanceId);
+    view.openSessionById(id);
+    this.app.workspace.revealLeaf(leaf);
+  }
+
   /** The active chat view while its leaf is still in the workspace — a
    *  closed tab must never be targeted (T41). */
   private attachedActiveChatView(): ChatView | null {
