@@ -65,6 +65,10 @@ export interface NewSessionResponse {
   data: unknown;
 }
 
+export class ClaimRequiredError extends Error {
+  readonly claimRequired = true as const;
+}
+
 export class PiClient {
   readonly baseUrl: string;
 
@@ -82,6 +86,14 @@ export class PiClient {
     }
     const obj = body as Record<string, unknown> | null;
     if (!res.ok) {
+      // PHASE-21: the bridge's spawn gate refuses to run a session a terminal
+      // pi owns — surface it as a typed error the store turns into the
+      // kill-and-resume modal instead of a plain send failure.
+      if (res.status === 409 && obj?.live === true) {
+        throw new ClaimRequiredError(
+          typeof obj?.error === "string" && obj.error ? obj.error : "Session is live in a terminal"
+        );
+      }
       throw new PiApiError(
         res.status,
         typeof obj?.error === "string" && obj.error ? obj.error : `HTTP ${res.status}`
@@ -211,6 +223,19 @@ export class PiClient {
   /** POST /api/agent/:id — command envelope. */
   sendCommand(sessionId: string, cmd: AgentCommand): Promise<{ data: unknown }> {
     return this.post(`/api/agent/${encodeURIComponent(sessionId)}`, cmd);
+  }
+
+  /** PHASE-21: who owns this session on the bridge's machine (terminal pi?). */
+  getSessionOwner(sessionId: string): Promise<{ state: "none" | "live"; pid?: number }> {
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/owner`);
+  }
+
+  /** PHASE-21: kill the terminal pi that owns this session, verify it died.
+   *  `runWasCut` = the kill interrupted an in-flight run (→ auto-resume). */
+  claimSession(sessionId: string): Promise<{ killed: boolean; runWasCut: boolean }> {
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/claim`, {
+      method: "POST",
+    });
   }
 
   /** GET /api/agent/:id — {running, state} snapshot for reconciliation. */

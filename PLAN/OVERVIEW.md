@@ -118,6 +118,11 @@ speaking the pi-web site's existing HTTP+SSE API over Tailscale.
 - [x] **Phase 20 — Voice heat pass** *(PHASE-20.md)*: memoize message rendering, park the
       hidden transcript during the overlay, throttle overlay text, suspend idle audio —
       measured before/after on the phone.
+- [ ] **Phase 21 — Session claim (terminal handoff)** *(PHASE-21.md)*: pi-obsidian refuses
+      to open/send on a session a terminal pi owns — modal offers kill-and-resume; strict
+      kill-then-spawn (SIGTERM graceful kill, children swept); "continue working" auto-resume
+      only when the kill cut a run (file cue); new `session-registry` extension + bridge
+      claim routes/spawn gate.
 - [x] **Phase 11 (E) — Multiple pi tabs** *(PHASE-11.md)*: N sessions in N tabs/splits with an
       active-view concept; new "Open pi in new tab" command. **Ship everything as 0.3.2.**
 - [~] **Phase 6 — Hardening & distribution** (2026-11-04/05): phone-validated via BRAT

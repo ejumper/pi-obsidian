@@ -7,6 +7,7 @@ import type { AgentMessage, AttachedImageInput, CustomMessage } from "../api/typ
 import type { SpeakController } from "./speak-context";
 import { createUnitsCache } from "./message-display";
 import { PerfSampler } from "./perf-sample";
+import { ClaimTerminalModal } from "./ClaimTerminalModal";
 import { stripVoiceBlocks, stripMessageVoiceBlocks } from "./voice/banner-state";
 import { TranscriptRenderer } from "./react/Transcript";
 import { AttachmentStage } from "./composer/attachments";
@@ -63,6 +64,10 @@ export class ChatView extends ItemView {
   private transcriptEl!: HTMLElement;
   private transcriptHostEl!: HTMLElement;
   private loaderEl!: HTMLElement;
+  private loaderTextEl!: HTMLElement;
+  /** PHASE-21: a claim is in flight — the loader shows "finishing turn". */
+  private claimPending = false;
+  private prevLoaderShown = false;
 
   private pendingCwd: string | null = null;
   /** Mobile composer tab button's count span (null on desktop — no button). */
@@ -199,7 +204,7 @@ export class ChatView extends ItemView {
       );
       return;
     }
-    void this.store.openSession(id);
+    void this.openSessionGuarded(id);
   }
 
   getInstanceId(): string {
@@ -408,6 +413,15 @@ export class ChatView extends ItemView {
       // 0.5.24 draft-return: the async failure case (prompt_error where the
       // message never landed in the session) — put it back in the composer.
       onSendFailed: (text, images) => this.restoreDraft(text, images),
+      // PHASE-21: the send-path backstop — the bridge refused to spawn
+      // because a terminal pi owns the session. Same modal, same kill; the
+      // user's own message is the continuation (no "continue working" here).
+      onClaimRequired: async (sessionId) => {
+        const yes = await this.askClaimTerminal();
+        if (!yes) return false;
+        const claim = await this.claimTerminalSession(sessionId);
+        return claim.claimed;
+      },
       onSessionCreated: (info) => {
         this.plugin.settings.lastCwd = info.cwd;
         void this.plugin.saveSettings();
@@ -591,7 +605,7 @@ export class ChatView extends ItemView {
     // while loading and this full-height centered child sits mid-screen — no
     // fixed layer, no body-attach quirk.
     this.loaderEl = this.transcriptEl.createDiv({ cls: "pi-session-loader" });
-    this.loaderEl.createSpan({ text: "loading" });
+    this.loaderTextEl = this.loaderEl.createSpan({ text: "loading" });
     const loaderDots = this.loaderEl.createSpan({ cls: "pi-loader-dots" });
     for (let i = 0; i < 3; i++) loaderDots.createSpan({ text: "." });
     this.loaderEl.style.display = this.store.state.loading ? "" : "none";
@@ -1003,7 +1017,71 @@ export class ChatView extends ItemView {
     if (clash) {
       new Notice("pi: this session is also open on a tab bound to another machine");
     }
+    void this.openSessionGuarded(id);
+  }
+
+  /**
+   * PHASE-21: the open funnel that respects terminal ownership. pi-obsidian
+   * never opens (or runs) a session a terminal pi owns unless the user agrees
+   * to kill the terminal first — and a kill that interrupted a run resumes it
+   * here with "continue working" (the run keeps its momentum across the
+   * handoff; only the process changes).
+   */
+  private async openSessionGuarded(id: string): Promise<void> {
+    if (!this.store) return;
+    try {
+      const owner = await this.plugin.getClient(this.instanceId).getSessionOwner(id);
+      if (owner.state === "live") {
+        const yes = await this.askClaimTerminal();
+        if (!yes) {
+          new Notice("pi: session left open in the terminal");
+          return;
+        }
+        const claim = await this.claimTerminalSession(id);
+        if (!claim.claimed) return; // claim failed loudly — nothing opens
+        await this.store.openSession(id);
+        if (claim.runWasCut) void this.store.sendPrompt("continue working");
+        return;
+      }
+    } catch {
+      // Owner lookup failed (bridge unreachable). Fall through to the normal
+      // open — it surfaces its own network error.
+    }
     void this.store.openSession(id);
+  }
+
+  /** Kill the terminal's pi for `id` (bridge-side) with the "finishing turn"
+   *  loader up — every step of the handoff stays visible. */
+  private async claimTerminalSession(
+    id: string
+  ): Promise<{ claimed: boolean; runWasCut: boolean }> {
+    this.claimPending = true;
+    this.loaderTextEl?.setText("finishing turn");
+    this.loaderEl.style.display = "";
+    try {
+      const res = await this.plugin.getClient(this.instanceId).claimSession(id);
+      if (res.killed) new Notice("pi: closed the terminal session");
+      return { claimed: true, runWasCut: res.runWasCut };
+    } catch (e) {
+      new Notice(
+        `pi: could not close the terminal session — ${e instanceof Error ? e.message : String(e)}`,
+        8000
+      );
+      return { claimed: false, runWasCut: false };
+    } finally {
+      this.claimPending = false;
+      this.loaderTextEl?.setText("loading");
+      const show = this.store?.state.loading ?? false;
+      this.loaderEl.style.display = show ? "" : "none";
+      this.prevLoaderShown = show;
+    }
+  }
+
+  /** "This session is open in the terminal. Kill it and resume here?" */
+  private askClaimTerminal(): Promise<boolean> {
+    return new Promise((resolve) => {
+      new ClaimTerminalModal(this.app, resolve).open();
+    });
   }
 
   /** Store accessor for the pi panel's controls. */
@@ -1118,10 +1196,13 @@ export class ChatView extends ItemView {
     const sessionChanged = this.prevSessionIdForScroll !== s.sessionId;
     const loadSettled = this.prevLoadingForScroll && !s.loading;
     // Loader follows the loading flag (toggle only on change — this handler
-    // runs on every store update).
-    if (s.loading !== this.prevLoadingForScroll) {
-      this.loaderEl.style.display = s.loading ? "" : "none";
+    // runs on every store update). A PHASE-21 claim ("finishing turn...")
+    // forces it visible too.
+    const showLoader = s.loading || this.claimPending;
+    if (showLoader !== this.prevLoaderShown) {
+      this.loaderEl.style.display = showLoader ? "" : "none";
     }
+    this.prevLoaderShown = showLoader;
     this.prevSessionIdForScroll = s.sessionId;
     this.prevLoadingForScroll = s.loading;
     if (sessionChanged || loadSettled) {

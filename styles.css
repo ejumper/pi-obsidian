@@ -1664,3 +1664,11 @@ body.is-mobile .pi-voice-glow {
   50%, 74% { opacity: 1; }
   75%, 100% { opacity: 0; }
 }
+
+/* PHASE-21: claim modal buttons (kill-and-resume prompt). */
+.pi-claim-modal-buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
+}

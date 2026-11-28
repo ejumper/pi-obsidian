@@ -18,7 +18,7 @@
 //    online; if the server is idle while we think it is running, finish the
 //    run through the same path as prompt_done.
 
-import { PiClient, PiApiError } from "../api/client";
+import { PiClient, PiApiError, ClaimRequiredError } from "../api/client";
 import { openSse, type SseHandle } from "../api/sse";
 import type {
   AgentCommand,
@@ -117,6 +117,9 @@ export interface AgentStoreHooks {
    *  to the composer (HTTP failure is handled synchronously via the boolean
    *  return; this covers the async prompt_error case). */
   onSendFailed?: (text: string, images?: AttachedImageInput[]) => void;
+  /** PHASE-21: a spawn was refused — a terminal pi owns this session. Await
+   *  the kill-and-resume modal; true = the terminal is dead, retry the send. */
+  onClaimRequired?: (sessionId: string) => Promise<boolean>;
   onAgentEnd?: () => void;
   /** Plugin-level default thinking level — used when a session carries no stored override. */
   defaultThinkingLevel?: ThinkingLevelOption;
@@ -490,11 +493,13 @@ export class AgentStore {
 
     try {
       await this.ensureConnected(sid);
-      await this.client.sendCommand(sid, {
-        type: "prompt",
-        message: trimmed,
-        ...(images?.length ? { images } : {}),
-      });
+      await this.sendWithClaimRetry(sid, () =>
+        this.client.sendCommand(sid, {
+          type: "prompt",
+          message: trimmed,
+          ...(images?.length ? { images } : {}),
+        })
+      );
       return true;
     } catch (e) {
       this.rollbackOptimisticUser(userMsg);
@@ -695,13 +700,31 @@ export class AgentStore {
 
   // ---------- internals ----------
 
+  /** PHASE-21: run `send`; on a terminal-ownership refusal (the bridge's
+   *  spawn gate) ask the user to kill the terminal, then retry once. Declined
+   *  → the original error so the caller's failure path runs unchanged. */
+  private async sendWithClaimRetry<T>(sessionId: string, send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (e) {
+      // Duck-typed too: the error crosses bundle boundaries in tests.
+      const isClaim =
+        e instanceof ClaimRequiredError ||
+        (e as { claimRequired?: boolean })?.claimRequired === true;
+      if (!isClaim) throw e;
+      const claimed = await this.hooks.onClaimRequired?.(sessionId);
+      if (!claimed) throw e;
+      return await send();
+    }
+  }
+
   private async sendSimple(
     cmd: AgentCommand, errorPrefix: string, notify = true
   ): Promise<boolean> {
     const sid = this.state.sessionId;
     if (!sid) return false;
     try {
-      await this.client.sendCommand(sid, cmd);
+      await this.sendWithClaimRetry(sid, () => this.client.sendCommand(sid, cmd));
       return true;
     } catch (e) {
       if (notify) {
