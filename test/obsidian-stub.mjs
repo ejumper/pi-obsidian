@@ -27,6 +27,7 @@ export class FakeElement {
       toggle: (c, on) => { if (on) this.classes.add(c); else this.classes.delete(c); },
       add: (c) => this.classes.add(c),
       remove: (c) => this.classes.delete(c),
+      contains: (c) => this.classes.has(c),
     };
   }
   addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); }

@@ -14,6 +14,7 @@ import { AttachmentStage } from "./composer/attachments";
 import { buildMentionPrefix, collectOpenFiles, mapServerPaths } from "./composer/mentions";
 import { resolveServerPath } from "../state/paths";
 import { attachKeyboardInset, composerBottomPx, phoneClassScreen, readKeyboardHeightPx } from "./keyboard";
+import { claimNavHide, releaseNavHide } from "./nav-hide";
 import type PiPlugin from "../main";
 import { BUILD_ID } from "../main";
 import { VoiceController } from "./voice/voice-controller";
@@ -464,6 +465,12 @@ export class ChatView extends ItemView {
         if (shown && !this.prevShownForFocus) this.plugin.setActiveChatView(this);
         this.prevShownForFocus = shown;
         this.composerEl.style.display = shown ? "" : "none";
+        // Mobile navbar hide (0.5.38): claimed while this view is on screen —
+        // idempotent, so this tick doubles as the re-assert against the app's
+        // own nav-state toggles. See nav-hide.ts for why this is a sanctioned
+        // class toggle and not a z-index war.
+        if (shown) claimNavHide(this);
+        else releaseNavHide(this);
         if (shown) {
           this.composerEl.style.left = `${Math.round(rect.left)}px`;
           this.composerEl.style.width = `${Math.round(rect.width)}px`;
@@ -553,6 +560,7 @@ export class ChatView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    releaseNavHide(this);
     this.voiceController?.destroy();
     this.voiceOverlay?.destroy();
     this.unsubscribe?.();
