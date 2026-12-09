@@ -187,7 +187,8 @@ export class SuggestModal extends Modal {
 export class Plugin extends Component {
   constructor(app, manifest) { super(); this.app = app; this.manifest = manifest; this.__views = {}; }
   registerView(type, creator) { this.__views[type] = creator; }
-  addCommand() {}
+  addCommand(cmd) { (this._commands ??= []).push(cmd); }
+  registerObsidianProtocolHandler(action, handler) { (this._protocolHandlers ??= {})[action] = handler; }
   addRibbonIcon() {}
   addSettingTab() {}
   async loadData() { return null; }

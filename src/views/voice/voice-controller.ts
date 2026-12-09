@@ -251,7 +251,8 @@ export class VoiceController {
     this.dispatch("hold_cancel");
   }
 
-  /** Visible STOP button (beta3): abort the run — the hold gesture now records. */
+  /** Visible STOP button: abort the run — the SAFE path, since the long-press
+   *  is the destructive gesture (discard the recording / stop the run). */
   stopRun(): void {
     // "stopped means stopped": drop pending speech and never restart the
     // cancelled utterance — the aborted tail must not be spoken.

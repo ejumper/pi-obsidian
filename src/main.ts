@@ -67,6 +67,17 @@ export default class PiPlugin extends Plugin {
       })
     );
 
+    // Deep link (0.5.39): obsidian://pi-obsidian?action=voice — Key Mapper's
+    // volume long-press fires this; the launcher icon sends MAIN/LAUNCHER and
+    // never reaches the handler, so a plain open stays plain. onLayoutReady
+    // defers past cold-start URI dispatch (the workspace may not be laid out
+    // yet) and runs immediately when it is.
+    this.registerObsidianProtocolHandler("pi-obsidian", (params) => {
+      if (params?.action === "voice") {
+        this.app.workspace.onLayoutReady(() => void this.openVoiceSession());
+      }
+    });
+
     this.addCommand({
       id: "open-pi",
       name: "Open pi",
@@ -91,6 +102,11 @@ export default class PiPlugin extends Plugin {
       id: "new-pi-session-on-default",
       name: "New session on default machine (its default dir)",
       callback: () => void this.prepareNewSessionOnDefault(),
+    });
+    this.addCommand({
+      id: "open-voice-session",
+      name: "Open voice session",
+      callback: () => void this.openVoiceSession(),
     });
     this.addCommand({
       id: "pi-abort-run",
@@ -280,20 +296,45 @@ export default class PiPlugin extends Plugin {
    *  on. The cwd chain is narrowed to the target machine's own settings (its
    *  defaultSessionPath, else its path root — never the tab's current/last
    *  cwd, which belong to another context). */
-  async prepareNewSessionOnDefault(): Promise<void> {
+  /** Bind `view` to the default machine and stage a new session in its default
+   *  dir (0.5.34; shared with the 0.5.39 voice launcher). Returns the notice
+   *  context. */
+  private async prepareDefaultOn(view: ChatView): Promise<{ inst: PiInstance; cwd: string }> {
     const inst = this.getDefaultInstance();
+    view.setInstance(inst.id);
+    const paths = this.getInstancePaths(inst.id);
+    const cwd = await resolveCwdChain(this.getClient(inst.id), {
+      defaultPath: paths.defaultSessionPath,
+      currentCwd: null,
+      lastCwd: "",
+      fallbackRoot: paths.pathPrefix,
+    });
+    view.prepareNewSession(cwd);
+    return { inst, cwd };
+  }
+
+  async prepareNewSessionOnDefault(): Promise<void> {
     await this.withChatView(async (view) => {
-      view.setInstance(inst.id);
-      const paths = this.getInstancePaths(inst.id);
-      const cwd = await resolveCwdChain(this.getClient(inst.id), {
-        defaultPath: paths.defaultSessionPath,
-        currentCwd: null,
-        lastCwd: "",
-        fallbackRoot: paths.pathPrefix,
-      });
-      view.prepareNewSession(cwd);
+      const { inst, cwd } = await this.prepareDefaultOn(view);
       new Notice(`pi: new session · ${inst.name} · ${cwd}`);
     });
+  }
+
+  /** Open a VOICE session (0.5.39, user spec): a FRESH tab with a new session
+   *  on the default machine in its default dir, voice mode armed — one
+   *  double-tap from recording. Shared by the "Open voice session" command and
+   *  the obsidian://pi-obsidian?action=voice deep link (Key Mapper's volume
+   *  long-press target). A plain launcher open sends MAIN/LAUNCHER and never
+   *  reaches the handler — the icon stays a normal open. */
+  async openVoiceSession(): Promise<void> {
+    const leaf = this.app.workspace.getLeaf("tab");
+    await leaf.setViewState({ type: VIEW_TYPE_PI_CHAT, active: true });
+    const view = leaf.view;
+    if (!(view instanceof ChatView)) return;
+    const { inst, cwd } = await this.prepareDefaultOn(view);
+    await view.armVoice();
+    this.app.workspace.revealLeaf(leaf);
+    new Notice(`pi: voice session · ${inst.name} · ${cwd}`);
   }
 
   /** Open a session in the chat view (panel-driven). */

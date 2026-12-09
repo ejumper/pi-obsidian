@@ -333,6 +333,22 @@ export class ChatView extends ItemView {
     else await this.store.sendPrompt(text);
   }
 
+  private voiceInit: Promise<void> | null = null;
+
+  /** Idempotent voice boot (0.5.39): open() fires it blind, but the deep-link
+   *  launcher ARMS voice mode and must wait for it — setVoiceMode on a
+   *  half-built view would arm nothing (controller/overlay don't exist yet). */
+  ensureVoice(): Promise<void> {
+    return (this.voiceInit ??= this.initVoice());
+  }
+
+  /** The voice launcher's seam (0.5.39): voice mode on, overlay up, once the
+   *  subsystem actually exists. */
+  async armVoice(): Promise<void> {
+    await this.ensureVoice();
+    this.setVoiceMode(true);
+  }
+
   private async initVoice(): Promise<void> {
     try {
       // 0.5.25 seed fix: the dir must be VAULT-RELATIVE for the adapter —
@@ -449,7 +465,7 @@ export class ChatView extends ItemView {
         onChange: () => this.updateComposerState(),
       });
       this.buildDom();
-      void this.initVoice();
+      void this.ensureVoice();
       // Tab count follows tab open/close anywhere in the workspace.
       this.registerEvent(
         this.app.workspace.on("layout-change", () => this.updateTabCount())
