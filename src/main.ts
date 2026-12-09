@@ -67,15 +67,16 @@ export default class PiPlugin extends Plugin {
       })
     );
 
-    // Deep link (0.5.39): obsidian://pi-obsidian?action=voice — Key Mapper's
-    // volume long-press fires this; the launcher icon sends MAIN/LAUNCHER and
-    // never reaches the handler, so a plain open stays plain. onLayoutReady
-    // defers past cold-start URI dispatch (the workspace may not be laid out
-    // yet) and runs immediately when it is.
-    this.registerObsidianProtocolHandler("pi-obsidian", (params) => {
-      if (params?.action === "voice") {
-        this.app.workspace.onLayoutReady(() => void this.openVoiceSession());
-      }
+    // Deep link (0.5.39/0.5.40): obsidian://pi-obsidian — Key Mapper's volume
+    // long-press target. The launcher icon sends MAIN/LAUNCHER and never
+    // reaches the handler, so a plain open stays plain. The action NAME is the
+    // payload: ObsidianProtocolData.action is RESERVED for the URI action and
+    // clobbers a same-named query key — a ?action=voice guard never matches
+    // (0.5.40, verified on Android 1.15.1). Future deep-link actions must
+    // branch on a non-reserved key (e.g. ?do=). onLayoutReady defers past
+    // cold-start URI dispatch and runs immediately when ready.
+    this.registerObsidianProtocolHandler("pi-obsidian", () => {
+      this.app.workspace.onLayoutReady(() => void this.openVoiceSession());
     });
 
     this.addCommand({

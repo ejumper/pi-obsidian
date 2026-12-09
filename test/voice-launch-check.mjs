@@ -90,21 +90,21 @@ const shape = (from) => calls.slice(from).map((c) => c[0]);
   ok(seq.includes("armVoice"), "arms voice mode after the session is staged");
 }
 
-// 2 — the deep link dispatches the same chain; other actions are ignored.
+// 2 — the deep link runs the chain for ANY params shape: Obsidian reserves
+// params.action for the URI action itself ("pi-obsidian"), so a same-named
+// query key can never carry meaning (the 0.5.40 lesson) — the action name IS
+// the payload.
 {
   const handler = plugin._protocolHandlers?.["pi-obsidian"];
   ok(typeof handler === "function", "obsidian://pi-obsidian handler registered");
-  const from = calls.length;
-  await handler({ action: "voice" });
-  await new Promise((r) => setTimeout(r, 20));
-  const seq = shape(from);
-  ok(seq.includes("getLeaf") && seq.includes("armVoice"),
-    `"?action=voice" runs the voice-session chain (got ${JSON.stringify(seq)})`);
-  const from2 = calls.length;
-  await handler({ action: "something-else" });
-  await handler({});
-  await new Promise((r) => setTimeout(r, 20));
-  ok(calls.length === from2, "other actions (and empty params) are ignored");
+  for (const params of [{ action: "pi-obsidian" }, { action: "voice" }, { do: "voice" }, {}]) {
+    const from = calls.length;
+    await handler(params);
+    await new Promise((r) => setTimeout(r, 20));
+    const seq = shape(from);
+    ok(seq.includes("getLeaf") && seq.includes("armVoice"),
+      `dispatches for params ${JSON.stringify(params)} (got ${JSON.stringify(seq)})`);
+  }
 }
 
 console.log(failures === 0 ? "voice-launch checks: all green" : `voice-launch checks: ${failures} FAILURE(S)`);
