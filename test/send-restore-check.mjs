@@ -44,12 +44,14 @@ plugin.settings.includeMentions = false; // mention prefixing is its own feature
 // Mutable fake client — each scenario points sendImpl/sessionDetail where it
 // needs them.
 let sendImpl = async () => ({ data: null });
+let createImpl = async () => ({ sessionId: "s-created", data: null });
 let sessionDetail = { context: { messages: [], entryIds: [] }, tree: null, leafId: null, info: null };
 const client = {
   baseUrl: "http://machine.test",
   getModels: async () => ({ models: {}, modelList: [], defaultModel: null, thinkingLevels: {}, thinkingLevelMaps: {} }),
   getSession: async () => sessionDetail,
   getState: async () => ({ running: false }),
+  createSession: async (...args) => createImpl(...args),
   sendCommand: async (...args) => sendImpl(...args),
 };
 plugin.getClient = () => client;
@@ -149,6 +151,64 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
   store.handleFrame({ type: "prompt_error", errorMessage: "timeout after the entry was written" });
   await tick(80);
   ok(v.inputEl.value === "", "no restore when the message persisted on disk");
+  await v.close();
+}
+
+// 6 — pre-send model & thinking level forwarded to createSession on new sessions.
+{
+  const v = makeView();
+  await v.open();
+  const store = v.getStore();
+  store.ensureConnected = async () => {};
+  v.prepareNewSession("/home/test/new-proj");
+  store.update({
+    currentModel: { provider: "anthropic", modelId: "claude-opus-4-6" },
+    thinkingLevel: "high",
+  });
+  let createdArgs = null;
+  createImpl = async (cwd, body) => {
+    createdArgs = { cwd, body };
+    return { sessionId: "s-preselected", data: null };
+  };
+  sendImpl = async () => ({ data: null });
+  v.inputEl.value = "hello with chosen model";
+  await v.sendCurrent();
+  await tick();
+  ok(
+    createdArgs?.cwd === "/home/test/new-proj" &&
+      createdArgs?.body?.provider === "anthropic" &&
+      createdArgs?.body?.modelId === "claude-opus-4-6" &&
+      createdArgs?.body?.thinkingLevel === "high",
+    `new session forwards pre-send model + thinkingLevel (got ${JSON.stringify(createdArgs)})`,
+  );
+  await v.close();
+}
+
+// 7 — concurrent double-send guard while async prepareSend() is in flight.
+{
+  const v = makeView();
+  await v.open();
+  const store = v.getStore();
+  store.ensureConnected = async () => {};
+  store.update({ sessionId: "s-dedupe", cwd: "/home/test", loading: false });
+  let releasePrep;
+  v.attachments.prepareSend = () =>
+    new Promise((resolve) => {
+      releasePrep = () => resolve({ images: [], prefixLines: [] });
+    });
+  let promptCount = 0;
+  sendImpl = async (_sid, cmd) => {
+    if (cmd.type === "prompt") promptCount++;
+    return { data: null };
+  };
+  v.inputEl.value = "only send once";
+  const p1 = v.sendCurrent();
+  const p2 = v.sendCurrent();
+  await tick(10);
+  releasePrep();
+  await Promise.all([p1, p2]);
+  await tick(20);
+  ok(promptCount === 1, `concurrent sendCurrent() dispatches once (got ${promptCount})`);
   await v.close();
 }
 

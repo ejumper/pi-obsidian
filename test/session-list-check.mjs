@@ -51,6 +51,7 @@ let respond = { sessions: fakeSessions(130), runningSessionIds: [], liveSessionI
 plugin.getClient = () => ({
   baseUrl: "http://machine-a.test", // startRunningStream builds its SSE URL from this
   listSessionsMeta: async () => respond,
+  listDir: async () => ({ entries: [], path: "/data" }),
   getSession: async () => { throw { status: 404 }; },
 });
 
@@ -149,8 +150,15 @@ if (failures !== 0) process.exit(1);
   await tick();
   ok(opened.includes("sess-0000"),
     `"Open in new tab" routes to the new-tab open (got ${JSON.stringify(opened)})`);
+  plugin.settings.folderRoot = "/data";
+  await panel.ensureTree();
+  const treeTitles = panel.tree.buildSessionMenu(fakeSessions(1)[0], "display", null, null).items.map((i) => i.title);
+  ok(treeTitles[0] === "Open in new tab",
+    `Folders-mode row menu also leads with "Open in new tab" (got ${JSON.stringify(treeTitles)})`);
   plugin.openSessionInNewTab = realNewTab;
 }
+
+await panel.close();
 
 console.log(failures === 0 ? "client checks: all green" : `client checks: ${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

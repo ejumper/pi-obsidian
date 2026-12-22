@@ -36,7 +36,7 @@ export interface PiSettings {
   baseUrl?: string;
   /** Vault root → server path prefix, for open-file mentions (Phase 2). */
   pathPrefix: string;
-  /** Last working directory used for new sessions. */
+  /** @deprecated Legacy data.json fallback; live writes go to localStorage (`pi-obsidian:lastCwd`). */
   lastCwd: string;
   /** "Default Session Path" — home-page analog for new sessions (empty = use the cwd chain). */
   defaultSessionPath: string;
@@ -44,7 +44,7 @@ export interface PiSettings {
   defaultModel: { provider: string; modelId: string } | null;
   /** Default thinking level for new sessions ("auto" = pi's own default). */
   defaultThinkingLevel: ThinkingLevelOption;
-  /** Instance the most recent pi tab is bound to — new tabs start here. */
+  /** @deprecated Legacy data.json fallback; live writes go to localStorage (`pi-obsidian:lastUsedInstanceId`). */
   lastUsedInstanceId?: string;
   /** Include open-file @mentions in outgoing prompts. */
   includeMentions: boolean;
@@ -98,11 +98,30 @@ export const DEFAULT_SETTINGS: PiSettings = {
 };
 
 export class PiSettingTab extends PluginSettingTab {
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(
     app: App,
     private plugin: PiPlugin
   ) {
     super(app, plugin);
+  }
+
+  /** Coalesce per-keystroke text edits so typing doesn't churn synced data.json. */
+  private scheduleSave(): void {
+    if (this.saveTimer !== null) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.plugin.saveSettings();
+    }, 400);
+  }
+
+  hide(): void {
+    if (this.saveTimer !== null) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      void this.plugin.saveSettings();
+    }
   }
 
   display(): void {
@@ -125,18 +144,18 @@ export class PiSettingTab extends PluginSettingTab {
           text
             .setPlaceholder("Name")
             .setValue(instance.name)
-            .onChange(async (value) => {
+            .onChange((value) => {
               instance.name = value;
-              await this.plugin.saveSettings();
+              this.scheduleSave();
             })
         );
         setting.addText((text) =>
           text
             .setPlaceholder("URL")
             .setValue(instance.baseUrl)
-            .onChange(async (value) => {
+            .onChange((value) => {
               instance.baseUrl = value.trim();
-              await this.plugin.saveSettings();
+              this.scheduleSave();
             })
         );
         // Per-machine paths (0.4.2): vault prefix + default session path live
@@ -144,7 +163,7 @@ export class PiSettingTab extends PluginSettingTab {
         const addFieldRow = (
           placeholder: string,
           value: string,
-          onCh: (v: string) => Promise<void>
+          onCh: (v: string) => void
         ): void => {
           const row = setting.settingEl.createDiv({ cls: "pi-server-field" });
           new TextComponent(row).setPlaceholder(placeholder).setValue(value).onChange(onCh);
@@ -152,25 +171,25 @@ export class PiSettingTab extends PluginSettingTab {
         addFieldRow(
           this.plugin.settings.pathPrefix || "Vault path prefix",
           instance.pathPrefix ?? "",
-          async (value) => {
+          (value) => {
             instance.pathPrefix = value.trim();
-            await this.plugin.saveSettings();
+            this.scheduleSave();
           }
         );
         addFieldRow(
           "Default session path (empty = cwd chain)",
           instance.defaultSessionPath ?? "",
-          async (value) => {
+          (value) => {
             instance.defaultSessionPath = value.trim();
-            await this.plugin.saveSettings();
+            this.scheduleSave();
           }
         );
         addFieldRow(
           this.plugin.settings.folderRoot || "Folder view root (empty = vault path prefix)",
           instance.folderRoot ?? "",
-          async (value) => {
+          (value) => {
             instance.folderRoot = value.trim();
-            await this.plugin.saveSettings();
+            this.scheduleSave();
           }
         );
         // Entry #0 is the default — it can be edited but never removed.
@@ -349,9 +368,9 @@ export class PiSettingTab extends PluginSettingTab {
         text
           .setPlaceholder("https://piper.halfab.net")
           .setValue(this.plugin.settings.ttsUrl)
-          .onChange(async (value) => {
+          .onChange((value) => {
             this.plugin.settings.ttsUrl = value.trim() || "https://piper.halfab.net";
-            await this.plugin.saveSettings();
+            this.scheduleSave();
           }),
       );
     new Setting(containerEl)
@@ -361,9 +380,9 @@ export class PiSettingTab extends PluginSettingTab {
         text
           .setPlaceholder("https://stt.halfab.net")
           .setValue(this.plugin.settings.sttUrl)
-          .onChange(async (value) => {
+          .onChange((value) => {
             this.plugin.settings.sttUrl = value.trim() || "https://stt.halfab.net";
-            await this.plugin.saveSettings();
+            this.scheduleSave();
           }),
       );
 

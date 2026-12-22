@@ -207,6 +207,14 @@ export class AttachmentStage {
     this.notify();
   }
 
+  /** Remove the hidden file input and release any staged items on view close. */
+  destroy(): void {
+    this.clear();
+    this.chipContainer?.replaceChildren();
+    this.chipContainer = null;
+    this.input.remove();
+  }
+
   get staged(): readonly StagedAttachment[] {
     return this.items.slice();
   }

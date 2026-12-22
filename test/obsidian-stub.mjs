@@ -7,6 +7,7 @@
 export class FakeElement {
   constructor(tag = "div") {
     this.tag = tag;
+    this.parentElement = null;
     this.children = [];
     this.style = {
       display: "",
@@ -35,9 +36,24 @@ export class FakeElement {
   // Honest dispatch: fire the recorded listeners (draft-restore re-runs
   // auto-grow through this in the PHASE-16 checks).
   dispatchEvent(ev) { (this.listeners[ev?.type] ?? []).forEach((fn) => fn(ev)); return true; }
-  append(...nodes) { this.children.push(...nodes); }
-  appendChild(node) { this.children.push(node); return node; }
-  empty() { this.children = []; this.textContent = ""; }
+  append(...nodes) {
+    for (const n of nodes) this.appendChild(n);
+  }
+  appendChild(node) {
+    if (node && typeof node === "object") {
+      if (node.parentElement) node.remove?.();
+      node.parentElement = this;
+    }
+    this.children.push(node);
+    return node;
+  }
+  empty() {
+    for (const c of this.children) {
+      if (c && typeof c === "object") c.parentElement = null;
+    }
+    this.children = [];
+    this.textContent = "";
+  }
   addClass(...cs) { cs.forEach((c) => this.classes.add(c)); }
   removeClass(...cs) { cs.forEach((c) => this.classes.delete(c)); }
   toggleClass(c, on) { if (on) this.classes.add(c); else this.classes.delete(c); }
@@ -59,14 +75,25 @@ export class FakeElement {
       if (o.placeholder) el.attrs.placeholder = o.placeholder;
       if (o.attr) Object.assign(el.attrs, o.attr);
     }
-    this.children.push(el);
+    this.appendChild(el);
     return el;
   }
   createDiv(o = {}) { return this.createEl("div", o); }
   createSpan(o = {}) { return this.createEl("span", o); }
-  appendChild(child) { this.children.push(child); return child; }
-  replaceChildren(...nodes) { this.children = [...nodes]; this.textContent = ""; }
-  remove() {}
+  replaceChildren(...nodes) {
+    for (const c of this.children) {
+      if (c && typeof c === "object") c.parentElement = null;
+    }
+    this.children = [];
+    this.textContent = "";
+    for (const n of nodes) this.appendChild(n);
+  }
+  remove() {
+    if (!this.parentElement) return;
+    const idx = this.parentElement.children.indexOf(this);
+    if (idx >= 0) this.parentElement.children.splice(idx, 1);
+    this.parentElement = null;
+  }
   get isConnected() { return true; }
   focus() {}
   scrollIntoView() {}
@@ -146,11 +173,12 @@ export class Component {
   load() {
     this._loaded = true;
     if (this.onLoad) this.onLoad();
-    // Mirrors Obsidian View.load(): unguarded base titleEl use.
-    const { titleEl: i } = this;
-    i.setText(this.getDisplayText ? this.getDisplayText() : "");
   }
-  unload() { this._loaded = false; if (this.onUnload) this.onUnload(); }
+  unload() {
+    if (!this._loaded) return;
+    this._loaded = false;
+    if (this.onUnload) this.onUnload();
+  }
   addChild() {}
   register() {}
   registerEvent() {}
@@ -164,6 +192,12 @@ export class View extends Component {
     this.app = leaf.app;
     this.containerEl = new FakeElement();
     this.contentEl = new FakeElement();
+  }
+  load() {
+    super.load();
+    // Mirrors Obsidian View.load(): unguarded base titleEl use.
+    const { titleEl: i } = this;
+    i.setText(this.getDisplayText ? this.getDisplayText() : "");
   }
   getViewType() { return ""; }
   getDisplayText() { return ""; }

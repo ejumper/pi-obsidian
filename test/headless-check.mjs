@@ -24,7 +24,6 @@ const ok = (cond, label) => {
 
 const bundle = require("../dist/main.js");
 const PiPlugin = bundle.default ?? bundle;
-
 const appStub = {
   vault: { adapter: { read: async () => { throw new Error("stub: no vault files"); } } },
   workspace: {
@@ -47,6 +46,11 @@ try {
 
 ok(typeof plugin.__views["pi-chat"] === "function", "chat view registered");
 ok(typeof plugin.__views["pi-panel"] === "function", "panel view registered");
+const exportedKeys = Object.keys(bundle).sort();
+ok(
+  JSON.stringify(exportedKeys) === JSON.stringify(["BUILD_ID", "default"]),
+  `shipping dist/main.js exports only BUILD_ID and default (got ${JSON.stringify(exportedKeys)})`,
+);
 
 for (const type of ["pi-chat", "pi-panel"]) {
   const leaf = { app: appStub, updateHeader() {} };
@@ -108,7 +112,7 @@ try {
   appStub.workspace.activeLeaf = { view: v };
   appStub.workspace.getLeavesOfType = () => [{ view: v }];
   v.setInstance("x"); // the tab is on the OTHER machine...
-  plugin.settings.lastCwd = "/elsewhere/last"; // ...with a cwd chain that would normally win
+  plugin.setLastCwd("/elsewhere/last"); // ...with a cwd chain that would normally win
   await plugin.prepareNewSessionOnDefault();
   ok(v.getInstanceId() === "d", "long-press flow rebinds the tab to the default machine");
   ok(
@@ -177,6 +181,31 @@ try {
   ok(calls.some((c) => c === "d:s-restore2"), "restore (setState first): the session open hit the persisted machine");
   ok(!calls.some((c) => c.startsWith("x:")), "restore (setState first): nothing hit another machine");
   await vB.close();
+}
+
+// Phase 4 — DOM teardown + zero-saveData on transient device-local state.
+{
+  let saveDataCalls = 0;
+  plugin.saveData = async () => { saveDataCalls++; };
+
+  const baselineBodyChildren = document.body.children.length;
+  const v = plugin.__views["pi-chat"]({ app: appStub, updateHeader() {} });
+  await v.open();
+  await v.ensureVoice();
+  ok(document.body.children.length > baselineBodyChildren,
+    `opening ChatView attaches fixed body layers (baseline=${baselineBodyChildren}, open=${document.body.children.length})`);
+
+  // Switching active views / instances and recording lastCwd must NOT touch data.json.
+  v.setInstance("x");
+  plugin.setActiveChatView(v);
+  plugin.setLastCwd("/local/only/cwd");
+  ok(plugin.getInstanceForNewTab().id === "x", "device-local lastUsedInstanceId updates getInstanceForNewTab()");
+  ok(plugin.getLastCwd() === "/local/only/cwd", "device-local lastCwd updates getLastCwd()");
+  ok(saveDataCalls === 0, `transient focus/cwd changes make zero saveData() writes (got ${saveDataCalls})`);
+
+  await v.close();
+  ok(document.body.children.length === baselineBodyChildren,
+    `closing ChatView removes all body-attached DOM (composer, file input, voice layers: got ${document.body.children.length}, want ${baselineBodyChildren})`);
 }
 
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILURE(S)`);

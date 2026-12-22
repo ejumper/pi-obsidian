@@ -26,6 +26,7 @@
  * self-contained.
  */
 import { AudioAmp } from "./audio-amp";
+import { errText, fetchChecked } from "./http";
 
 const SILENCE_RMS = 0.02;
 const SILENCE_WINDOW_MS = 30_000;
@@ -57,9 +58,10 @@ export function chunkCutAction(
   return "none";
 }
 
-/** One cut chunk awaiting/holding its transcript. */
+/** One cut chunk awaiting/holding its transcript. `samples` is nulled once
+ *  its transcript lands so long dictations run in bounded memory. */
 interface PendingChunk {
-  samples: Float32Array;
+  samples: Float32Array | null;
   text: string | null;
   error: string | null;
 }
@@ -216,6 +218,12 @@ export class VoiceRecorder {
     this.chunks = [];
   }
 
+  destroy(): void {
+    this.discard();
+    this.amp?.destroy();
+    this.amp = null;
+  }
+
   /**
    * Stop the recorder, flush the final chunk, drain the transcription queue
    * (one more retry pass for stragglers), and return the full transcript.
@@ -244,12 +252,14 @@ export class VoiceRecorder {
       this.error(msg);
       throw new Error(msg);
     }
-    return this.chunks
+    const transcript = this.chunks
       .map((c) => c.text ?? "")
       .filter((t) => t.length > 0)
       .join(" ")
       .replace(/\s+/g, " ")
       .trim();
+    this.chunks = [];
+    return transcript;
   }
 
   // ── PCM capture ─────────────────────────────────────────────────────────
@@ -345,11 +355,13 @@ export class VoiceRecorder {
   /** Sequential, order-preserving transcription of un-transcribed chunks. */
   private async transcribeLoop(): Promise<void> {
     for (const chunk of this.chunks) {
-      if (chunk.text !== null) continue;
+      const samples = chunk.samples;
+      if (chunk.text !== null || samples === null) continue;
       let lastErr = "unknown error";
       for (let attempt = 0; attempt < CHUNK_ATTEMPTS; attempt++) {
         try {
-          chunk.text = await this.upload(chunk.samples);
+          chunk.text = await this.upload(samples);
+          chunk.samples = null;
           chunk.error = null;
           lastErr = "";
           break;
@@ -368,7 +380,7 @@ export class VoiceRecorder {
     const endpoint = this.opts.url.endsWith(STT_PATH)
       ? this.opts.url
       : `${this.opts.url.replace(/\/+$/, "")}${STT_PATH}`;
-    const res = await request(endpoint, { method: "POST", body: form }, "Transcription failed");
+    const res = await fetchChecked(endpoint, { method: "POST", body: form }, "Transcription failed");
     let data: unknown;
     try {
       data = await res.json();
@@ -514,22 +526,6 @@ function encodeWav(samples: Float32Array, sampleRate: number): Blob {
     off += 2;
   }
   return new Blob([buf], { type: "audio/wav" });
-}
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-/** Network/HTTP failures become plain Errors with a human-readable prefix. */
-async function request(url: string, init: RequestInit, what: string): Promise<Response> {
-  let res: Response;
-  try {
-    res = await fetch(url, init);
-  } catch (err) {
-    throw new Error(`${what}: network error (${errText(err)})`);
-  }
-  if (!res.ok) throw new Error(`${what}: HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`);
-  return res;
 }
 
 function stopTracks(stream: MediaStream): void {

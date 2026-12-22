@@ -26,6 +26,8 @@ export class PanelView extends ItemView {
   private runningSnapshot: string[] = [];
   private runningStream: { close(): void } | null = null;
   private runningStreamInstance: string | null = null;
+  private runningRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private runningRetryAttempts = 0;
   private unsubActive: (() => void) | null = null;
   private lastActiveKey = "";
   private mainEl!: HTMLElement;
@@ -83,6 +85,8 @@ export class PanelView extends ItemView {
       clearTimeout(this.sessionsPollTimer);
       this.sessionsPollTimer = null;
     }
+    this.machinePill?.close();
+    this.mentionsPill?.close();
   }
 
   // ---------- DOM ----------
@@ -386,6 +390,10 @@ export class PanelView extends ItemView {
           void this.plugin.openSessionInChat(id);
           this.collapse();
         },
+        onOpenInNewTab: (id) => {
+          void this.plugin.openSessionInNewTab(id);
+          this.collapse();
+        },
       });
       this.mainEl.appendChild(this.tree.el);
     } catch (e) {
@@ -520,6 +528,13 @@ export class PanelView extends ItemView {
   private startRunningStream(): void {
     const instanceId = this.focusedInstanceId();
     if (this.runningStream && this.runningStreamInstance === instanceId) return;
+    if (this.runningRetryTimer) {
+      clearTimeout(this.runningRetryTimer);
+      this.runningRetryTimer = null;
+    }
+    if (this.runningStreamInstance !== instanceId) {
+      this.runningRetryAttempts = 0;
+    }
     this.runningStream?.close();
     this.runningStreamInstance = instanceId;
     const base = this.plugin.getClient(instanceId).baseUrl.replace(/\/+$/, "");
@@ -527,6 +542,7 @@ export class PanelView extends ItemView {
       onFrame: (_name, data) => {
         const ev = data as { type?: string; runningSessionIds?: string[] };
         if (ev?.type !== "running" || !Array.isArray(ev.runningSessionIds)) return;
+        this.runningRetryAttempts = 0;
         this.runningSnapshot = ev.runningSessionIds;
         this.renderRunning();
       },
@@ -536,15 +552,23 @@ export class PanelView extends ItemView {
       },
       onClose: () => {
         this.runningStream = null;
-        // One lazy retry — refresh()/machine switches re-establish too.
-        setTimeout(() => {
+        if (!this.runningStreamInstance || this.runningRetryTimer) return;
+        const delayMs = Math.min(30_000, 5_000 * 2 ** this.runningRetryAttempts);
+        this.runningRetryAttempts++;
+        this.runningRetryTimer = setTimeout(() => {
+          this.runningRetryTimer = null;
           if (!this.runningStream && this.runningStreamInstance) this.startRunningStream();
-        }, 5000);
+        }, delayMs);
       },
     });
   }
 
   private stopRunningStream(): void {
+    if (this.runningRetryTimer) {
+      clearTimeout(this.runningRetryTimer);
+      this.runningRetryTimer = null;
+    }
+    this.runningRetryAttempts = 0;
     this.runningStream?.close();
     this.runningStream = null;
     this.runningStreamInstance = null;

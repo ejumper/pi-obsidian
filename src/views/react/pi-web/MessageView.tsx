@@ -1,15 +1,10 @@
-"use client";
-
 import { memo, useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { MarkdownBody } from "./MarkdownBody";
-/* pi-obsidian divergence (0.5.5): compaction messages render inside a
-   ProcessDetails-style caret block — see ../CompactionDetails. */
 import { CompactionDetails } from "../CompactionDetails";
-import { getSpeakController } from "../../speak-context";
-import { apiUrl } from "./api-base";
+import { resolveApiUrl, useTranscriptContext } from "../transcript-context";
 import { copyText } from "./lib/clipboard";
 import { parseCompactionSummary } from "./lib/compaction-summary";
-import { isEmptyThinkingBlock } from "./lib/message-display";
+import { isEmptyThinkingBlock } from "../../message-display";
 import { parseUnifiedPatch, type SplitDiffCell } from "./lib/patch";
 import type {
   AgentMessage,
@@ -43,10 +38,9 @@ function useArmed(visible: boolean, ms = 350): boolean {
   }, [visible, ms]);
   return armed;
 }
-/* pi-obsidian divergence (0.4.6 accidental-tap guard) */
 
-function loadThinkingContent(sessionId: string, entryId: string, blockIndex: number): Promise<string> {
-  const key = `${sessionId}:${entryId}:${blockIndex}`;
+function loadThinkingContent(apiBase: string, sessionId: string, entryId: string, blockIndex: number): Promise<string> {
+  const key = `${apiBase}:${sessionId}:${entryId}:${blockIndex}`;
   const cached = thinkingContentCache.get(key);
   if (cached) {
     thinkingContentCache.delete(key);
@@ -55,7 +49,7 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
   }
 
   const request = fetch(
-    apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(entryId)}/thinking?blockIndex=${blockIndex}`),
+    resolveApiUrl(apiBase, `/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(entryId)}/thinking?blockIndex=${blockIndex}`),
   ).then(async (response) => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json() as { thinking?: unknown };
@@ -87,7 +81,7 @@ interface Props {
   onNavigate?: (entryId: string) => void;
   prevAssistantEntryId?: string;
   onEditContent?: (content: string) => void;
-  revealActions?: boolean; // pi-obsidian divergence:
+  revealActions?: boolean;
   showTimestamp?: boolean;
   prevTimestamp?: number;
   sessionId?: string;
@@ -120,9 +114,9 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, revealActions }: Props) { // pi-obsidian divergence:
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, revealActions }: Props) {
   if (message.role === "user") {
-    return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} prevAssistantEntryId={prevAssistantEntryId} onEditContent={onEditContent} revealActions={revealActions} />; // pi-obsidian divergence:
+    return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} prevAssistantEntryId={prevAssistantEntryId} onEditContent={onEditContent} revealActions={revealActions} />;
   }
   if (message.role === "assistant") {
     return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} />;
@@ -133,10 +127,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
   }
   if (message.role === "custom") {
     if ((message as CustomMessage).customType === "compaction") {
-      /* pi-obsidian divergence (0.5.5, user spec): compaction renders as a
-         ProcessDetails-style caret block — "Session Compacted · N tokens
-         compacted · Session size M" — expanding to the actual pi-web
-         compaction message. */
+      // Compaction renders as a ProcessDetails-style caret block expanding to CompactionMessageView.
       return (
         <CompactionDetails message={message as CustomMessage}>
           <CompactionMessageView message={message as CustomMessage} />
@@ -159,13 +150,13 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     && prev.onNavigate === next.onNavigate
     && prev.prevAssistantEntryId === next.prevAssistantEntryId
     && prev.onEditContent === next.onEditContent
-    && prev.revealActions === next.revealActions // pi-obsidian divergence:
+    && prev.revealActions === next.revealActions
     && prev.showTimestamp === next.showTimestamp
     && prev.prevTimestamp === next.prevTimestamp
     && prev.sessionId === next.sessionId;
 });
 
-function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, revealActions }: { // pi-obsidian divergence:
+function UserMessageView({ message, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, revealActions }: {
   message: UserMessage;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
@@ -175,11 +166,11 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
   onNavigate?: (entryId: string) => void;
   prevAssistantEntryId?: string;
   onEditContent?: (content: string) => void;
-  revealActions?: boolean; // pi-obsidian divergence:
+  revealActions?: boolean;
 }) {
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
-  const armed = useArmed(hovered || !!revealActions); /* pi-obsidian divergence (0.4.6) */
+  const armed = useArmed(hovered || !!revealActions);
 
   const content =
     typeof message.content === "string"
@@ -221,7 +212,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
             padding: "6px 8px",
             fontSize: 14,
             lineHeight: 1.6,
-            color: "var(--text)",
+            color: "var(--pi-user-text)",
             wordBreak: "break-word",
           }}
         >
@@ -250,7 +241,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
               })}
             </div>
           )}
-          {content && <MarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</MarkdownBody>}
+          {content && <MarkdownBody className="markdown-user-message">{content}</MarkdownBody>}
         </div>
 
       </div>
@@ -263,8 +254,8 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
         }}>
           <div style={{
             display: "flex", gap: 3,
-            opacity: (hovered || revealActions) ? 1 : 0, // pi-obsidian divergence:
-            pointerEvents: armed ? "auto" : "none", /* pi-obsidian divergence (0.4.6) */ // pi-obsidian divergence:
+            opacity: (hovered || revealActions) ? 1 : 0,
+            pointerEvents: armed ? "auto" : "none",
             transition: "opacity 0.12s",
           }}>
             <button
@@ -300,8 +291,8 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
           {(canFork || canNavigate) && (
             <div style={{
               display: "flex", gap: 3,
-              opacity: (hovered || revealActions || forking) ? 1 : 0, // pi-obsidian divergence:
-              pointerEvents: armed || forking ? "auto" : "none", /* pi-obsidian divergence (0.4.6) */ // pi-obsidian divergence:
+              opacity: (hovered || revealActions || forking) ? 1 : 0,
+              pointerEvents: armed || forking ? "auto" : "none",
               transition: "opacity 0.12s",
             }}>
               {canNavigate && (
@@ -396,7 +387,7 @@ function AssistantMessageView({
   const blocks = blockItems.map(({ block }) => block);
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
-  const armed = useArmed(hovered); /* pi-obsidian divergence (0.4.6) */
+  const armed = useArmed(hovered);
   const streamStartRef = useRef<number | null>(null);
   const [tps, setTps] = useState<number | null>(null);
   const blockItemsRef = useRef(blockItems);
@@ -443,13 +434,10 @@ function AssistantMessageView({
 
   const [playState, setPlayState] = useState<"idle" | "loading" | "playing">("idle");
   const [playError, setPlayError] = useState<string | null>(null);
-  /* pi-obsidian divergence (0.5.6): pi-web reads aloud through its session
-     speak endpoints (server-side chunked synthesis + a full-audio fast path).
-     The button routes through the voice-mode TTS pipeline instead
-     (settings.ttsUrl + the same ChunkCursor chunking — identical rhythm), and
-     an explicit press interrupts whatever is speaking. See ../speak-context. */
+  const speak = useTranscriptContext()?.speak ?? null;
+  // Routes read-aloud through the voice-mode TTS pipeline (settings.ttsUrl +
+  // ChunkCursor chunking); an explicit press interrupts whatever is speaking.
   const handlePlayClick = useCallback(() => {
-    const speak = getSpeakController();
     if (!speak) {
       setPlayError("TTS unavailable");
       return;
@@ -462,17 +450,16 @@ function AssistantMessageView({
     if (!entryId || !textContent) return;
     setPlayError(null);
     speak.speak(entryId, textContent);
-  }, [playState, entryId, textContent]);
+  }, [speak, playState, entryId, textContent]);
 
   useEffect(() => {
-    const speak = getSpeakController();
     if (!speak) return;
     return speak.subscribe((id, phase, error) => {
       if (id !== entryId) return;
       if (error) setPlayError(error);
       setPlayState(phase);
     });
-  }, [entryId]);
+  }, [speak, entryId]);
 
   useEffect(() => {
     if (!isStreaming) {
@@ -615,7 +602,7 @@ function AssistantMessageView({
               fontSize: 11, fontWeight: 400,
               whiteSpace: "nowrap",
               opacity: hovered ? 1 : 0,
-              pointerEvents: armed ? "auto" : "none", /* pi-obsidian divergence (0.4.6) */
+              pointerEvents: armed ? "auto" : "none",
               transition: "opacity 0.12s, color 0.12s",
             }}
             onMouseEnter={(e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; }}
@@ -694,8 +681,8 @@ function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCal
   return null;
 }
 
-function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string) => void }) {
-  return <MarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{block.text}</MarkdownBody>;
+function TextBlock({ block, isStreaming }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string) => void }) {
+  return <MarkdownBody isStreaming={isStreaming}>{block.text}</MarkdownBody>;
 }
 
 function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
@@ -705,6 +692,7 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
   entryId?: string;
   blockIndex: number;
 }) {
+  const apiBase = useTranscriptContext()?.apiBase ?? "";
   const [expanded, setExpanded] = useState(false);
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -722,7 +710,7 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
     setLoading(true);
     setError(null);
     try {
-      setContent(await loadThinkingContent(sessionId, entryId, blockIndex));
+      setContent(await loadThinkingContent(apiBase, sessionId, entryId, blockIndex));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -733,8 +721,8 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
   return (
     <div
       style={{
-        border: "none", /* pi-obsidian divergence (0.4.3 theme restyle) */
-        borderRadius: 12, /* pi-obsidian divergence (0.4.12: match user message radius) */
+        border: "none",
+        borderRadius: 12,
         overflow: "hidden",
         fontSize: 13,
       }}
@@ -748,7 +736,7 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
           gap: 6,
           width: "100%",
           padding: "4px 8px",
-          background: "#343434", /* pi-obsidian divergence (0.4.9: literal — theme hover var is translucent) */
+          background: "var(--pi-surface)",
           border: "none",
           color: "var(--text-muted)",
           cursor: "pointer",
@@ -769,8 +757,8 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
             fontSize: 12,
             lineHeight: 1.6,
             whiteSpace: "pre-wrap",
-            background: "#343434", /* pi-obsidian divergence (0.4.9: literal — theme hover var is translucent) */
-            borderTop: "1px solid #4a4a4a", /* pi-obsidian divergence (0.4.12: lightened — var(--border) was invisible on #343434) */
+            background: "var(--pi-surface)",
+            borderTop: "1px solid var(--pi-surface-border)",
           }}
         >
           {loading ? "Loading thinking..." : error ?? (block.deferred ? content : block.thinking)}
@@ -797,11 +785,11 @@ function ToolCallBlock({ block, result, duration }: { block: ToolCallContent; re
   return (
     <div
       style={{
-        borderRadius: 12, /* pi-obsidian divergence (0.4.12: match user message radius) */
+        borderRadius: 12,
         overflow: "hidden",
         fontSize: 12,
-        border: "none", /* pi-obsidian divergence (0.4.3 theme restyle) */
-        background: isError ? "#a8001c" : "#00993a", /* pi-obsidian divergence (0.4.3 theme restyle) */
+        border: "none",
+        background: isError ? "var(--pi-tool-err-bg)" : "var(--pi-tool-ok-bg)",
       }}
     >
       {/* ── Tool call header ── */}
@@ -815,23 +803,23 @@ function ToolCallBlock({ block, result, duration }: { block: ToolCallContent; re
           padding: "6px 10px",
           background: "none",
           border: "none",
-          color: "rgba(255,255,255,0.92)", /* pi-obsidian divergence (0.4.3 theme restyle) */
+          color: "rgba(255,255,255,0.92)",
           cursor: "pointer",
           fontSize: 12,
           textAlign: "left",
           minWidth: 0,
         }}
       >
-        <span style={{ color: "#fff", /* pi-obsidian divergence (0.4.3 theme restyle) */ fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 11, flexShrink: 0 }}>
+        <span style={{ color: "#fff", fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 11, flexShrink: 0 }}>
           {block.toolName}
         </span>
-        <span style={{ color: "rgba(255,255,255,0.75)", /* pi-obsidian divergence (0.4.3 theme restyle) */ fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
+        <span style={{ color: "rgba(255,255,255,0.75)", fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
           {getToolPreview(block)}
         </span>
         {duration !== undefined && (
-          <span style={{ fontSize: 11, color: "rgba(255,255,255,0.75)", /* pi-obsidian divergence (0.4.3 theme restyle) */ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{duration}s</span>
+          <span style={{ fontSize: 11, color: "rgba(255,255,255,0.75)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{duration}s</span>
         )}
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="rgba(255,255,255,0.75)" /* pi-obsidian divergence (0.4.3 theme restyle) */ strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="rgba(255,255,255,0.75)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
           <polyline points="2 3.5 5 6.5 8 3.5" />
         </svg>
       </button>
@@ -842,12 +830,12 @@ function ToolCallBlock({ block, result, duration }: { block: ToolCallContent; re
           style={{
             margin: 0,
             padding: "8px 10px",
-            color: "rgba(255,255,255,0.92)", /* pi-obsidian divergence (0.4.3 theme restyle) */
+            color: "rgba(255,255,255,0.92)",
             fontSize: 12,
             lineHeight: 1.5,
             overflow: "auto",
-            background: "transparent", /* pi-obsidian divergence (0.4.3 theme restyle) */
-            borderTop: isError ? "1px solid #d65c62" : "1px solid #00b34a", /* pi-obsidian divergence (0.4.3 theme restyle) */
+            background: "transparent",
+            borderTop: isError ? "1px solid var(--pi-tool-err-border)" : "1px solid var(--pi-tool-ok-border)",
             whiteSpace: "pre-wrap",
             wordBreak: "break-all",
           }}
@@ -884,7 +872,7 @@ function PairedDiffResult({ diff }: {
   return (
     <div
       style={{
-        borderTop: "1px solid #00b34a", /* pi-obsidian divergence (0.4.3 theme restyle) */
+        borderTop: "1px solid var(--pi-tool-ok-border)",
         background: "var(--bg)",
       }}
     >
@@ -1127,20 +1115,20 @@ function PairedResult({ text, isEmpty, isError }: {
   return (
     <div
       style={{
-        borderTop: `1px solid ${isError ? "#d65c62" : "#00b34a"}`, /* pi-obsidian divergence (0.4.3 theme restyle) */
-        background: "transparent", /* pi-obsidian divergence (0.4.3 theme restyle) */
+        borderTop: `1px solid ${isError ? "var(--pi-tool-err-border)" : "var(--pi-tool-ok-border)"}`,
+        background: "transparent",
       }}
     >
       <pre
         style={{
           margin: 0,
           padding: "8px 10px",
-          color: isError ? "#ffd9d9" : (isEmpty ? "rgba(255,255,255,0.65)" : "rgba(255,255,255,0.92)"), /* pi-obsidian divergence (0.4.3 theme restyle) */
+          color: isError ? "#ffd9d9" : (isEmpty ? "rgba(255,255,255,0.65)" : "rgba(255,255,255,0.92)"),
           fontSize: 12,
           lineHeight: 1.5,
           overflow: "auto",
           maxHeight: 400,
-          background: "transparent", /* pi-obsidian divergence (0.4.3 theme restyle) */
+          background: "transparent",
           whiteSpace: "pre-wrap",
           wordBreak: "break-all",
           fontStyle: isEmpty ? "italic" : "normal",
@@ -1302,7 +1290,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
                 })}
               </div>
             )}
-            {text ? <MarkdownBody className="markdown-custom-message" cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>(no message)</span>}
+            {text ? <MarkdownBody className="markdown-custom-message">{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>(no message)</span>}
           </div>
         ) : (
           <button

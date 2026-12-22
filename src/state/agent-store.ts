@@ -18,7 +18,7 @@
 //    online; if the server is idle while we think it is running, finish the
 //    run through the same path as prompt_done.
 
-import { PiClient, PiApiError, ClaimRequiredError } from "../api/client";
+import { PiClient, PiApiError, ClaimRequiredError, type SessionDetailResponse } from "../api/client";
 import { openSse, type SseHandle } from "../api/sse";
 import type {
   AgentCommand,
@@ -40,6 +40,7 @@ import type {
 const AGENT_STATE_RECONCILE_MS = 15_000;
 const EVENT_STREAM_CONNECT_TIMEOUT_MS = 5_000;
 const RECONNECT_DELAY_MS = 1_000;
+const MAX_RECONNECT_DELAY_MS = 30_000;
 const PROMPT_SETTLE_INITIAL_DELAY_MS = 800;
 const PROMPT_SETTLE_POLL_MS = 600;
 const PROMPT_SETTLE_MAX_MS = 20_000;
@@ -207,8 +208,10 @@ export class AgentStore {
   private sse: SseHandle | null = null;
   private sseConnected = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private runId = 0;
+  private openGen = 0;
   private optimisticUserMessageKey: string | null = null;
   /** 0.5.24 draft-return: the prompt awaiting model acceptance — restored to
    *  the composer if it errors without ever landing in the session. */
@@ -312,8 +315,10 @@ export class AgentStore {
   // ---------- session lifecycle ----------
 
   /** Open a session: history + state, then subscribe if anything is running. */
-  async openSession(id: string): Promise<void> {
+  async openSession(id: string, prefetched?: SessionDetailResponse): Promise<void> {
     this.closeStream();
+    this.reconnectAttempts = 0;
+    const gen = ++this.openGen;
     this.runId++;
     this.optimisticUserMessageKey = null;
     this.pendingPrompt = null;
@@ -335,8 +340,8 @@ export class AgentStore {
     });
 
     try {
-      const d = await this.client.getSession(id);
-      if (this.state.sessionId !== id) return;
+      const d = prefetched ?? (await this.client.getSession(id));
+      if (gen !== this.openGen || this.state.sessionId !== id) return;
       this.seenEntryIds = new Set(d.context.entryIds ?? []);
       const patch: Partial<StoreState> = {
         loading: false,
@@ -370,7 +375,7 @@ export class AgentStore {
       // failures (getSession) only.
       try {
         const agentState = await this.client.getState(id);
-        if (this.state.sessionId !== id) return;
+        if (gen !== this.openGen || this.state.sessionId !== id) return;
         this.applyRuntimeState(agentState);
 
         if (agentState.running && agentState.state) {
@@ -388,7 +393,7 @@ export class AgentStore {
         // keep the file-based view; the next run/reconcile refetches state
       }
     } catch (e) {
-      if (this.state.sessionId !== id) return;
+      if (gen !== this.openGen || this.state.sessionId !== id) return;
       this.update({ loading: false, error: String(e) });
       // The status bar no longer carries error text (0.5.17 — top-right is
       // context-size only): speak up instead of going silent.
@@ -399,6 +404,8 @@ export class AgentStore {
   /** Reset to the empty "no session" state (pending-new-session flow). */
   reset(): void {
     this.closeStream();
+    this.reconnectAttempts = 0;
+    this.openGen++;
     this.runId++;
     this.optimisticUserMessageKey = null;
     this.pendingPrompt = null;
@@ -548,9 +555,12 @@ export class AgentStore {
     }
     this.update({ isCompacting: true, compactError: null, compactResult: null, compactCaretAt: null });
     try {
-      const result = await this.client.sendCommand(sid, {
-        type: "compact", ...(customInstructions ? { customInstructions } : {}),
-      });
+      const result = await this.sendWithClaimRetry(sid, () =>
+        this.client.sendCommand(sid, {
+          type: "compact",
+          ...(customInstructions ? { customInstructions } : {}),
+        })
+      );
       const info = readCompactResult(result.data, "manual");
       if (info) this.update({ compactResult: info });
       await this.refreshFromDisk();
@@ -579,7 +589,9 @@ export class AgentStore {
     const sid = this.state.sessionId;
     if (!sid) return null;
     try {
-      const { data } = await this.client.sendCommand(sid, { type: "clear_queue" });
+      const { data } = await this.sendWithClaimRetry(sid, () =>
+        this.client.sendCommand(sid, { type: "clear_queue" })
+      );
       const r = (data ?? {}) as { steering?: string[]; followUp?: string[] };
       const picked = (r[kind] ?? [])[index] ?? null;
       const rest = [
@@ -587,7 +599,9 @@ export class AgentStore {
         ...(r.followUp ?? []).filter((_, i) => !(kind === "followUp" && i === index)),
       ];
       for (const message of rest) {
-        await this.client.sendCommand(sid, { type: "steer", message });
+        await this.sendWithClaimRetry(sid, () =>
+          this.client.sendCommand(sid, { type: "steer", message })
+        );
       }
       this.update({ queuedMessages: { steering: [], followUp: [] } });
       return picked;
@@ -602,7 +616,9 @@ export class AgentStore {
     const sid = this.state.sessionId;
     if (!sid) return;
     try {
-      const result = await this.client.sendCommand(sid, { type: "clear_queue" });
+      const result = await this.sendWithClaimRetry(sid, () =>
+        this.client.sendCommand(sid, { type: "clear_queue" })
+      );
       this.update({ queuedMessages: { steering: [], followUp: [] } });
       const q = result.data as { steering?: string[]; followUp?: string[] } | null;
       const texts = [...(q?.steering ?? []), ...(q?.followUp ?? [])];
@@ -631,7 +647,9 @@ export class AgentStore {
     const sid = this.state.sessionId;
     if (!sid) return null;
     try {
-      const result = await this.client.sendCommand(sid, { type: "fork", entryId });
+      const result = await this.sendWithClaimRetry(sid, () =>
+        this.client.sendCommand(sid, { type: "fork", entryId })
+      );
       const r = result.data as { cancelled?: boolean; newSessionId?: string } | null;
       return r?.cancelled ? null : (r?.newSessionId ?? null);
     } catch {
@@ -644,11 +662,14 @@ export class AgentStore {
   async navigateTo(entryId: string): Promise<void> {
     const sid = this.state.sessionId;
     if (!sid) return;
+    const gen = this.openGen;
     this.update({ activeLeafId: entryId });
-    void this.client.sendCommand(sid, { type: "navigate_tree", targetId: entryId }).catch(() => {});
+    void this.sendWithClaimRetry(sid, () =>
+      this.client.sendCommand(sid, { type: "navigate_tree", targetId: entryId })
+    ).catch(() => {});
     try {
       const d = await this.client.getSessionContext(sid, entryId);
-      if (this.state.sessionId !== sid) return;
+      if (gen !== this.openGen || this.state.sessionId !== sid) return;
       this.update({ messages: d.context.messages, entryIds: d.context.entryIds ?? [] });
     } catch {
       this.hooks.onNotice?.("Failed to load branch", "error");
@@ -795,6 +816,7 @@ export class AgentStore {
         ...(opts?.model ? { provider: opts.model.provider, modelId: opts.model.modelId } : {}),
         ...(opts?.thinkingLevel && opts.thinkingLevel !== "auto" ? { thinkingLevel: opts.thinkingLevel } : {}),
       });
+      this.openGen++;
       this.update({
         sessionId,
         cwd,
@@ -832,6 +854,7 @@ export class AgentStore {
    *  (probe: PLAN/PHASES/PHASE-7.md). A fresh subscription delivers only
    *  `connected` + live frames. */
   private async ensureConnected(sid: string): Promise<void> {
+    this.reconnectAttempts = 0;
     this.connectStream(sid, this.state.live ? "live" : "agent");
     const deadline = Date.now() + EVENT_STREAM_CONNECT_TIMEOUT_MS;
     while (!this.sseConnected && Date.now() < deadline) {
@@ -853,6 +876,7 @@ export class AgentStore {
     this.sse = openSse(url, {
       onFrame: (_name, data) => {
         this.sseConnected = true;
+        this.reconnectAttempts = 0;
         this.handleFrame(data);
       },
       onError: (err) => {
@@ -866,18 +890,20 @@ export class AgentStore {
     });
   }
 
-  /** Fatal stream loss while work is pending → manual reconnect (pi-web parity). */
+  /** Fatal stream loss while work is pending → capped exponential backoff reconnect. */
   private handleStreamDown(sid: string, mode: "agent" | "live"): void {
     if (this.destroyed) return;
     if (this.state.sessionId !== sid) return;
     if (!this.state.agentRunning && !this.state.live) return;
     if (this.reconnectTimer) return;
+    const delayMs = Math.min(MAX_RECONNECT_DELAY_MS, RECONNECT_DELAY_MS * 2 ** this.reconnectAttempts);
+    this.reconnectAttempts++;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.state.sessionId === sid && (this.state.agentRunning || this.state.live)) {
         this.connectStream(sid, mode);
       }
-    }, RECONNECT_DELAY_MS);
+    }, delayMs);
   }
 
   // ---------- event handling (port of handleAgentEvent) ----------
@@ -975,6 +1001,7 @@ export class AgentStore {
         }
 
         const delivered = normalizeToolCalls(completed);
+        let nextMessages: AgentMessage[];
         if (completed.role === "user") {
           // Consume the still-adjacent optimistic bubble; later same-text queue
           // deliveries must render as their own messages.
@@ -984,12 +1011,9 @@ export class AgentStore {
           const prev = this.state.messages;
           const last = prev[prev.length - 1];
           if (optimisticKey && last?.role === "user" && userMessageKey(last) === optimisticKey) {
-            this.update({
-              messages: optimisticKey === deliveredKey ? prev : [...prev.slice(0, -1), delivered],
-              streamingMessage: null,
-            });
+            nextMessages = optimisticKey === deliveredKey ? prev : [...prev.slice(0, -1), delivered];
           } else {
-            this.update({ messages: [...prev, delivered], streamingMessage: null });
+            nextMessages = [...prev, delivered];
           }
         } else {
           if (late) {
@@ -1003,12 +1027,16 @@ export class AgentStore {
               break; // already landed via the disk refresh — no duplicate
             }
           }
-          this.update({
-            messages: [...this.state.messages, delivered],
-            streamingMessage: null,
-          });
+          nextMessages = [...this.state.messages, delivered];
         }
-        this.update({ agentPhase: { kind: "waiting_model" } });
+        const patch: Partial<StoreState> = {
+          messages: nextMessages,
+          streamingMessage: null,
+        };
+        if (!late) {
+          patch.agentPhase = { kind: "waiting_model" };
+        }
+        this.update(patch);
         break;
       }
 
@@ -1167,9 +1195,10 @@ export class AgentStore {
   private async refreshFromDisk(): Promise<void> {
     const sid = this.state.sessionId;
     if (!sid) return;
+    const gen = this.openGen;
     try {
       const d = await this.client.getSession(sid);
-      if (this.state.sessionId !== sid) return;
+      if (gen !== this.openGen || this.state.sessionId !== sid) return;
       this.seenEntryIds = new Set(d.context.entryIds ?? []);
       const patch: Partial<StoreState> = {
         messages: d.context.messages,
@@ -1194,9 +1223,10 @@ export class AgentStore {
   private async refreshAgentState(): Promise<void> {
     const sid = this.state.sessionId;
     if (!sid) return;
+    const gen = this.openGen;
     try {
       const data = await this.client.getState(sid);
-      if (this.state.sessionId !== sid) return;
+      if (gen !== this.openGen || this.state.sessionId !== sid) return;
       this.applyRuntimeState(data);
     } catch {
       // non-fatal — next run/reconcile/reopen retries

@@ -30,7 +30,7 @@ const eq = (got, want, label) =>
     `${label} — got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`,
   );
 
-const bundle = require("../dist/main.js");
+const bundle = require("../dist/test-bundle.cjs");
 const { stripMessageVoiceBlocks, createUnitsCache } = bundle;
 
 const user = (t) => ({ role: "user", content: [{ type: "text", text: t }] });

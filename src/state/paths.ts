@@ -6,28 +6,58 @@
 
 import type { PiClient } from "../api/client";
 
-let homeCache: { home: string; jumperpediaHome: string } | null = null;
+interface HomePaths {
+  home: string;
+  jumperpediaHome: string;
+}
+
+const homeCache = new Map<string, HomePaths>();
+const homeInflight = new Map<string, Promise<HomePaths>>();
+
+export function clearHomeCache(): void {
+  homeCache.clear();
+  homeInflight.clear();
+}
+
+async function getCachedHome(client: PiClient): Promise<HomePaths> {
+  const key = client.baseUrl;
+  const cached = homeCache.get(key);
+  if (cached) return cached;
+
+  let inflight = homeInflight.get(key);
+  if (!inflight) {
+    inflight = client
+      .getHome()
+      .then(({ home, jumperpediaHome }) => {
+        const entry: HomePaths = {
+          home: home.replace(/\/+$/, ""),
+          jumperpediaHome: jumperpediaHome.replace(/\/+$/, ""),
+        };
+        homeCache.set(key, entry);
+        return entry;
+      })
+      .finally(() => {
+        homeInflight.delete(key);
+      });
+    homeInflight.set(key, inflight);
+  }
+  return inflight;
+}
 
 /** Resolve a settings-form path (may start with `~`) to an absolute server path. */
 export async function resolveServerPath(client: PiClient, value: string): Promise<string> {
   const trimmed = value.trim();
   if (!trimmed.startsWith("~")) return trimmed;
-  if (homeCache === null) {
-    const { home, jumperpediaHome } = await client.getHome();
-    homeCache = {
-      home: home.replace(/\/+$/, ""),
-      jumperpediaHome: jumperpediaHome.replace(/\/+$/, ""),
-    };
-  }
+  const paths = await getCachedHome(client);
   const rest = trimmed.slice(1); // e.g. "/HalfaCloud/Jumperpedia/..."
   // The server computes the real Jumperpedia location (env-aware — a container's
   // homedir is NOT the host's, e.g. /home/node). `~/HalfaCloud/Jumperpedia…`
   // paths are the pinned convention and map there; anything else uses home.
   const pinned = "/HalfaCloud/Jumperpedia";
   if (rest === pinned || rest.startsWith(`${pinned}/`)) {
-    return homeCache.jumperpediaHome + rest.slice(pinned.length);
+    return paths.jumperpediaHome + rest.slice(pinned.length);
   }
-  return homeCache.home + rest;
+  return paths.home + rest;
 }
 
 export interface CwdChainInput {
@@ -56,4 +86,3 @@ export async function resolveNewSessionCwd(
     input.fallbackRoot.trim();
   return resolveServerPath(client, chosen);
 }
-

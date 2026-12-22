@@ -23,7 +23,7 @@ const ok = (cond, label) => {
   if (!cond) failures++;
 };
 
-const bundle = require("../dist/main.js");
+const bundle = require("../dist/test-bundle.cjs");
 const { loadVoicePrompts, parsePromptFile } = bundle;
 
 // Fake adapter recording every path it is asked about — STRICT filesystem:

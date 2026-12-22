@@ -13,6 +13,7 @@ import { Platform } from "obsidian";
 
 const KEYBOARD_HEIGHT_VAR = "--keyboard-height";
 const INSET_VAR = "--pi-keyboard-inset";
+let lastInsetPx = -1;
 
 /** Numeric px value of the root `--keyboard-height`; 0 when empty/unparseable. */
 export function readKeyboardHeightPx(): number {
@@ -21,6 +22,14 @@ export function readKeyboardHeightPx(): number {
     .trim();
   const value = parseFloat(raw);
   return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Sync `--pi-keyboard-inset` on `:root` when the keyboard height changed. */
+export function syncKeyboardInsetVar(): void {
+  const px = readKeyboardHeightPx();
+  if (px === lastInsetPx) return;
+  lastInsetPx = px;
+  document.documentElement.style.setProperty(INSET_VAR, `${px}px`);
 }
 
 /** Height of Obsidian mobile's floating bottom navbar (0 on desktop).
@@ -111,28 +120,15 @@ export function phoneClassScreen(): boolean {
 /** Tracks the mobile soft-keyboard inset and publishes it as CSS custom
  *  properties on `root`. Returns a cleanup function. */
 export function attachKeyboardInset(root: HTMLElement): () => void {
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
-
   // The app sizes the view to end at the keyboard but pads/moves container
   // internals asynchronously (the phantom-gap saga) — so the composer is
   // positioned from SCREEN geometry (composerBottomPx) as direct styles, and
   // the reveal scroll iOS adds is pinned away continuously.
-  const applyVars = (): void => {
-    // Only --pi-keyboard-inset is consumed by CSS (input max-height). The
-    // composer position AND bottom padding are set as direct pixel styles
-    // (composerBottomPx() / phoneClassScreen() — ChatView's geometry loop).
-    document.documentElement.style.setProperty(
-      INSET_VAR,
-      `${readKeyboardHeightPx()}px`
-    );
-  };
-
   const apply = (): void => {
-    applyVars();
+    syncKeyboardInsetVar();
   };
 
-  const chaseTimer = setInterval(applyVars, 250);
-  const resizeObserver = new ResizeObserver(() => applyVars());
+  const resizeObserver = new ResizeObserver(apply);
   resizeObserver.observe(root);
 
   // The reveal scroll can land after the keyboard signal — chase it a few times.
@@ -171,13 +167,12 @@ export function attachKeyboardInset(root: HTMLElement): () => void {
   apply(); // baseline so the properties exist before the first signal
 
   return () => {
-    clearInterval(chaseTimer);
     resizeObserver.disconnect();
     observer.disconnect();
     viewport?.removeEventListener("resize", onViewportChange);
     viewport?.removeEventListener("scroll", onViewportChange);
     root.removeEventListener("focusin", onFocusIn);
-    if (retryTimer) clearTimeout(retryTimer);
+    lastInsetPx = -1;
     document.documentElement.style.removeProperty(INSET_VAR);
   };
 }

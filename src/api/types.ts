@@ -242,7 +242,6 @@ export type AgentCommand =
   | { type: "get_last_assistant_text" }
   | { type: "get_tools" }
   | { type: "get_commands" }
-  | { type: "clear_queue" }
   | { type: "reload" }
   | { type: "extension_ui_response"; id: string; value?: string; confirmed?: boolean; cancelled?: boolean }
   | { type: "extension_ui_input"; id: string; data: string }

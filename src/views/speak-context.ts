@@ -1,6 +1,6 @@
-// Speak-context — pi-obsidian shim (0.5.6): the message Read button's audio
-// backend. A module global re-pointed on every render pass (the api-base /
-// markdown-context pattern), so two tabs on different machines don't race it.
+// Speak-context — the message Read button's audio backend contract.
+// Provided per transcript root via TranscriptContext so concurrent tabs never
+// clobber each other's controller.
 //
 // The implementation lives in the voice-mode TTS pipeline (VoiceController):
 // settings.ttsUrl + the same ChunkCursor chunking as voice mode — identical
@@ -18,14 +18,4 @@ export interface SpeakController {
   stop(): void;
   /** Pipeline observation: active message id, phase, optional error. */
   subscribe(fn: SpeakListener): () => void;
-}
-
-let controller: SpeakController | null = null;
-
-export function setSpeakController(c: SpeakController | null): void {
-  controller = c;
-}
-
-export function getSpeakController(): SpeakController | null {
-  return controller;
 }

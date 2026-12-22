@@ -45,6 +45,7 @@ export class AudioAmp {
   private emitting = false;
   /** rAF loop body (tapElement) — parked when no audio flows (PHASE-20). */
   private tickLoop: (() => void) | null = null;
+  private resumeListener: (() => void) | null = null;
 
   constructor(private readonly opts: AudioAmpOptions) {}
 
@@ -113,6 +114,7 @@ export class AudioAmp {
         if (this.ctx && this.ctx.state !== "running") void this.ctx.resume();
         if (!this.raf && this.tickLoop) this.raf = requestAnimationFrame(this.tickLoop);
       };
+      this.resumeListener = resume;
       el.addEventListener("playing", resume);
       const loop = this.tickLoop;
       if (loop) this.raf = requestAnimationFrame(loop);
@@ -148,5 +150,22 @@ export class AudioAmp {
     this.env = 0;
     this.lastT = 0;
     this.opts.onAmp(null);
+  }
+
+  /** Tear down the AudioContext, listener, and rAF loop on view close. */
+  destroy(): void {
+    this.stop();
+    if (this.el && this.resumeListener) {
+      this.el.removeEventListener("playing", this.resumeListener);
+    }
+    this.resumeListener = null;
+    this.tickLoop = null;
+    if (this.ctx) {
+      void this.ctx.close().catch(() => undefined);
+    }
+    this.ctx = null;
+    this.analyser = null;
+    this.el = null;
+    this.buf = null;
   }
 }

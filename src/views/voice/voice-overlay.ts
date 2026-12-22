@@ -21,12 +21,12 @@
  * panel swipes) and the message column, so edge swipes reach the panels.
  */
 
+import type { App } from "obsidian";
 import type { VoiceGlowPhase } from "./gesture-state";
 import type { AgentMessage } from "../../api/types";
 import { stripMessageVoiceBlocks } from "./banner-state";
 import { computeTranscriptUnits } from "../message-display";
 import { TranscriptRenderer } from "../react/Transcript";
-import { getMarkdownContext } from "../react/pi-web/markdown-context";
 
 export interface VoiceOverlayHandlers {
   onTap(): void;
@@ -39,6 +39,8 @@ export interface VoiceOverlayHandlers {
 }
 
 export interface VoiceOverlayOptions {
+  app: App;
+  sourcePath?: string;
   container: HTMLElement;          // the transcript container element to overlay
   handlers: VoiceOverlayHandlers;
   onFirstGesture?: () => void;     // fire once on the first pointer interaction (autoplay unlock)
@@ -189,13 +191,10 @@ export class VoiceOverlay {
     window.addEventListener("pointercancel", this.onPointerCancel);
 
     // ---- last-message render (ONE React root; the banner stays stripped) ----
-    // The markdown context is a module global the view's own TranscriptRenderer
-    // set at build time — pass it through rather than clobber it (a null stub
-    // would blank markdown everywhere, both here and in the transcript).
-    this.renderer = new TranscriptRenderer(
-      this.msgEl,
-      getMarkdownContext() ?? ({ sourcePath: "" } as unknown as RendererCtx),
-    );
+    this.renderer = new TranscriptRenderer(this.msgEl, {
+      app: opts.app,
+      sourcePath: opts.sourcePath ?? "",
+    });
   }
 
   setVisible(on: boolean): void {

@@ -1,4 +1,5 @@
-// REST client for the pi-web site API. Plain fetch, JSON envelope handling.
+// REST client for the pi-web site API. Plain fetch, JSON envelope handling,
+// and bounded timeouts so hung network connections fail cleanly.
 // Envelope: success is `{success: true, ...}` / bare JSON; failure is `{error}`
 // with a non-2xx status (or occasionally 200 — both are treated as errors).
 
@@ -10,6 +11,9 @@ import type {
   SessionInfo,
   SessionTreeNode,
 } from "./types";
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const LONG_TIMEOUT_MS = 120_000;
 
 export class PiApiError extends Error {
   constructor(
@@ -69,6 +73,30 @@ export class ClaimRequiredError extends Error {
   readonly claimRequired = true as const;
 }
 
+function withTimeout(
+  init: RequestInit | undefined,
+  timeoutMs: number
+): { init: RequestInit | undefined; clear: () => void } {
+  if (init?.signal) return { init, clear: () => {} };
+  const ctrl = new AbortController();
+  const timer = setTimeout(
+    () => ctrl.abort(new DOMException("Request timed out", "TimeoutError")),
+    timeoutMs
+  );
+  (timer as unknown as { unref?: () => void }).unref?.();
+  return {
+    init: { ...init, signal: ctrl.signal },
+    clear: () => clearTimeout(timer),
+  };
+}
+
+function isTimeoutError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    (err.name === "TimeoutError" || err.name === "AbortError" || /timed out/i.test(err.message))
+  );
+}
+
 export class PiClient {
   readonly baseUrl: string;
 
@@ -76,15 +104,31 @@ export class PiClient {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, init);
+  private async fetchJson(
+    path: string,
+    init?: RequestInit,
+    timeoutMs = DEFAULT_TIMEOUT_MS
+  ): Promise<{ res: Response; obj: Record<string, unknown> | null; body: unknown }> {
+    const { init: timedInit, clear } = withTimeout(init, timeoutMs);
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}${path}`, timedInit);
+    } catch (err) {
+      clear();
+      if (isTimeoutError(err)) throw new PiApiError(0, "Request timed out");
+      throw err;
+    }
+
     let body: unknown = null;
     try {
       body = await res.json();
     } catch {
-      // non-JSON body — fall through, handled below
+      // non-JSON body — handled below
+    } finally {
+      clear();
     }
-    const obj = body as Record<string, unknown> | null;
+
+    const obj = (body && typeof body === "object" ? body : null) as Record<string, unknown> | null;
     if (!res.ok) {
       // PHASE-21: the bridge's spawn gate refuses to run a session a terminal
       // pi owns — surface it as a typed error the store turns into the
@@ -102,15 +146,24 @@ export class PiClient {
     if (obj && typeof obj.error === "string" && obj.error) {
       throw new PiApiError(res.status, obj.error);
     }
+    return { res, obj, body };
+  }
+
+  private async request<T>(path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+    const { body } = await this.fetchJson(path, init, timeoutMs);
     return body as T;
   }
 
-  private post<T>(path: string, payload: unknown): Promise<T> {
-    return this.request<T>(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+  private post<T>(path: string, payload: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+    return this.request<T>(
+      path,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      timeoutMs
+    );
   }
 
   /** GET /api/sessions */
@@ -127,25 +180,9 @@ export class PiClient {
    *  mispointed instance (wrong host/port, HTML from a proxy) is diagnosable
    *  from the notice alone. */
   async listSessionsMeta(): Promise<SessionsListResponse & { stale: boolean }> {
-    const res = await fetch(`${this.baseUrl}/api/sessions`);
-    let body: unknown = null;
-    try {
-      body = await res.json();
-    } catch {
-      // non-JSON body — fall through, handled below
-    }
-    const obj = body as Record<string, unknown> | null;
-    if (!res.ok) {
-      throw new PiApiError(
-        res.status,
-        typeof obj?.error === "string" && obj.error ? obj.error : `HTTP ${res.status}`
-      );
-    }
-    if (obj && typeof obj.error === "string" && obj.error) {
-      throw new PiApiError(res.status, obj.error);
-    }
+    const { res, obj } = await this.fetchJson("/api/sessions");
     if (!obj || !Array.isArray(obj.sessions)) {
-      const ct = res.headers.get("content-type");
+      const ct = res.headers?.get?.("content-type") ?? null;
       throw new PiApiError(
         res.status,
         `unexpected response from ${this.baseUrl} (HTTP ${res.status}${ct ? `, ${ct}` : ""}) — is this a pi bridge?`
@@ -153,7 +190,7 @@ export class PiClient {
     }
     return {
       ...(obj as unknown as SessionsListResponse),
-      stale: res.headers.get("X-Pi-Session-List") === "stale",
+      stale: res.headers?.get?.("X-Pi-Session-List") === "stale",
     };
   }
 
@@ -184,16 +221,9 @@ export class PiClient {
   async uploadAttachment(file: File): Promise<string> {
     const form = new FormData();
     form.append("file", file, file.name);
-    const res = await fetch(`${this.baseUrl}/api/attachments`, { method: "POST", body: form });
-    let body: unknown = null;
-    try {
-      body = await res.json();
-    } catch {
-      // non-JSON body
-    }
-    const obj = body as { path?: string; error?: string } | null;
-    if (!res.ok || !obj?.path) {
-      throw new PiApiError(res.status, obj?.error ?? `HTTP ${res.status}`);
+    const { res, obj } = await this.fetchJson("/api/attachments", { method: "POST", body: form }, LONG_TIMEOUT_MS);
+    if (!obj || typeof obj.path !== "string" || !obj.path) {
+      throw new PiApiError(res.status, `HTTP ${res.status}`);
     }
     return obj.path;
   }
@@ -222,7 +252,8 @@ export class PiClient {
 
   /** POST /api/agent/:id — command envelope. */
   sendCommand(sessionId: string, cmd: AgentCommand): Promise<{ data: unknown }> {
-    return this.post(`/api/agent/${encodeURIComponent(sessionId)}`, cmd);
+    const timeoutMs = cmd.type === "compact" ? LONG_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+    return this.post(`/api/agent/${encodeURIComponent(sessionId)}`, cmd, timeoutMs);
   }
 
   /** PHASE-21: who owns this session on the bridge's machine (terminal pi?). */
@@ -233,9 +264,11 @@ export class PiClient {
   /** PHASE-21: kill the terminal pi that owns this session, verify it died.
    *  `runWasCut` = the kill interrupted an in-flight run (→ auto-resume). */
   claimSession(sessionId: string): Promise<{ killed: boolean; runWasCut: boolean }> {
-    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/claim`, {
-      method: "POST",
-    });
+    return this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/claim`,
+      { method: "POST" },
+      LONG_TIMEOUT_MS
+    );
   }
 
   /** GET /api/agent/:id — {running, state} snapshot for reconciliation. */

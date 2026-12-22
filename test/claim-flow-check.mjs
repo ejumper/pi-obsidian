@@ -239,5 +239,51 @@ const reset = () => {
   await v.close();
 }
 
+// 8 — compact() routes through sendWithClaimRetry on 409 claimRequired.
+{
+  reset();
+  const v = makeView();
+  await v.open();
+  const store = v.getStore();
+  store.update({ sessionId: "ses_compact_claim", cwd: "/home/test", loading: false });
+  v.askClaimTerminal = async () => true;
+  claimImpl = async () => ({ killed: true, runWasCut: false });
+  let compactAttempts = 0;
+  sendImpl = async (_sid, cmd) => {
+    if (cmd.type === "compact") {
+      compactAttempts++;
+      if (compactAttempts === 1) {
+        throw Object.assign(new Error("Session is live in a terminal"), { claimRequired: true });
+      }
+      return { data: { tokensBefore: 1000, estimatedTokensAfter: 200 } };
+    }
+    return { data: null };
+  };
+  await store.compact();
+  ok(compactAttempts === 2 && claimCalls.includes("ses_compact_claim"),
+    "compact() claims terminal and retries once on claimRequired");
+  await v.close();
+}
+
+// 9 — late message_end commits final reply in a single update without reviving waiting_model.
+{
+  reset();
+  const v = makeView();
+  await v.open();
+  const store = v.getStore();
+  store.update({ sessionId: "ses_late", agentRunning: false, live: false, agentPhase: null, messages: [] });
+  let listenerFires = 0;
+  const unsub = store.subscribe(() => { listenerFires++; });
+  store.handleFrame({
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "late final" }] },
+  });
+  unsub();
+  ok(listenerFires === 1, `late message_end fires subscribers once (got ${listenerFires})`);
+  ok(store.state.agentPhase === null, `late message_end keeps agentPhase null (got ${JSON.stringify(store.state.agentPhase)})`);
+  ok(store.state.messages.length === 1, "late message_end still commits the assistant message");
+  await v.close();
+}
+
 console.log(failures ? `\n${failures} FAILURES` : "ALL PASS");
 process.exit(failures ? 1 : 0);

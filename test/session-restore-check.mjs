@@ -64,6 +64,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   await v.setState({ instanceId: plugin.settings.instances[0].id, sessionId: "s-1", draft: "hello there" });
   await tick();
   ok(calls.includes("s-1"), "restore verifies the session on the machine first");
+  ok(calls.filter((id) => id === "s-1").length === 1, `happy-path restore fetches getSession once (got ${calls.length})`);
   ok(v.getStore()?.state.sessionId === "s-1", "session binds through the normal open path");
   const st = v.getState();
   ok(st.sessionId === "s-1" && st.draft === "hello there", "getState round-trips session + draft");

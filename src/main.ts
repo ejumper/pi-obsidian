@@ -3,7 +3,6 @@ import { PiClient } from "./api/client";
 import { DEFAULT_SETTINGS, PiSettingTab, type PiInstance, type PiSettings } from "./settings";
 import type { AgentStore } from "./state/agent-store";
 import { resolveNewSessionCwd as resolveCwdChain } from "./state/paths";
-import { setApiBase } from "./views/react/pi-web/api-base";
 import { ChatView, VIEW_TYPE_PI_CHAT } from "./views/ChatView";
 import { PanelView, VIEW_TYPE_PI_PANEL } from "./views/PanelView";
 
@@ -11,27 +10,14 @@ import { PanelView, VIEW_TYPE_PI_PANEL } from "./views/PanelView";
 declare const __BUILD_ID__: string;
 export const BUILD_ID: string = typeof __BUILD_ID__ !== "undefined" ? __BUILD_ID__ : "dev";
 
-// Voice-mode pure logic (PHASE-14) — re-exported for the test harness (test/voice-mode-check.mjs).
-export { decideBanner, recoverAnnounced, stripVoiceBlocks, parseVoiceBlock } from "./views/voice/banner-state";
-export type { VoiceMode, BannerAction } from "./views/voice/banner-state";
-export { reduceVoiceUi, voicePhase, initialVoiceUi } from "./views/voice/gesture-state";
-export type { VoiceUi, VoiceEvent, VoiceAction, VoiceGlowPhase } from "./views/voice/gesture-state";
-export { reduceSlot, slotView, initialSlotState } from "./views/voice/slot-state";
-export type { SlotState, SlotEvent, SlotView } from "./views/voice/slot-state";
-export { chunkCutAction } from "./views/voice/stt";
-export { replyTextMatches } from "./views/voice/voice-controller";
-export { createUnitsCache, computeTranscriptUnits } from "./views/message-display";
-export { parsePromptFile, wrapVoiceBlock, loadVoicePrompts } from "./views/voice/prompts";
-export { stripMessageVoiceBlocks } from "./views/voice/banner-state";
-export { currentActivity, toolActivity } from "./views/voice/activity";
-export { ChunkCursor, chunkTextCuts, findChunk0End } from "./views/voice/speech-chunker";
-export type { SpeechChunk } from "./views/voice/speech-chunker";
-
 // Convention layout (see PLAN/OVERVIEW.md):
 //   src/api/     transport (REST client, SSE reader)
 //   src/state/   protocol state store (ported useAgentSession logic)
 //   src/views/   Obsidian views
 //   src/settings.ts  plugin settings tab
+
+const STORAGE_LAST_INSTANCE_KEY = "pi-obsidian:lastUsedInstanceId";
+const STORAGE_LAST_CWD_KEY = "pi-obsidian:lastCwd";
 
 export default class PiPlugin extends Plugin {
   settings: PiSettings = DEFAULT_SETTINGS;
@@ -40,13 +26,14 @@ export default class PiPlugin extends Plugin {
   private clients = new Map<string, PiClient>();
   /** The most recently active chat view (T41) — panel/ribbon/commands target it. */
   private activeChatView: ChatView | null = null;
+  /** In-memory fallback for transient device-local state when localStorage is unavailable. */
+  private localState = new Map<string, string>();
 
   async onload(): Promise<void> {
     try {
       await this.loadSettings();
       this.clients.clear();
       this.client = this.getClient(null);
-      setApiBase(this.getDefaultInstance().baseUrl);
 
     this.registerView(VIEW_TYPE_PI_CHAT, (leaf) => this.createChatView(leaf));
     this.registerView(VIEW_TYPE_PI_PANEL, (leaf) => new PanelView(leaf, this));
@@ -277,7 +264,7 @@ export default class PiPlugin extends Plugin {
     return resolveCwdChain(this.getClient(instanceId), {
       defaultPath: paths.defaultSessionPath,
       currentCwd: this.getActiveStore()?.state.cwd || null,
-      lastCwd: this.settings.lastCwd,
+      lastCwd: this.getLastCwd(),
       fallbackRoot: paths.pathPrefix,
     });
   }
@@ -395,20 +382,65 @@ export default class PiPlugin extends Plugin {
    *  hidden tabs). */
   setActiveChatView(view: ChatView): void {
     this.activeChatView = view;
-    // "New tab opens on the last-used machine" (Phase 13) — only persist a
-    // change, focus events are frequent.
+    // "New tab opens on the last-used machine" (Phase 13) — stored in
+    // device-local storage so switching machines never dirties synced data.json.
     const id = view.getInstanceId();
-    if (id && this.settings.lastUsedInstanceId !== id) {
-      this.settings.lastUsedInstanceId = id;
-      void this.saveSettings();
-    }
+    if (id) this.setLastUsedInstanceId(id);
   }
 
   /** The instance a freshly created pi tab binds to: last-used, else the
    *  default (instances[0]). */
   getInstanceForNewTab(): PiInstance {
-    const last = this.getInstances().find((i) => i.id === this.settings.lastUsedInstanceId);
+    const lastId = this.getLastUsedInstanceId();
+    const last = this.getInstances().find((i) => i.id === lastId);
     return last ?? this.getDefaultInstance();
+  }
+
+  private readLocal(key: string): string | null {
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        const v = window.localStorage.getItem(key);
+        if (v !== null) return v;
+      }
+    } catch {
+      // restricted webview / headless stub — fall back to in-memory map
+    }
+    return this.localState.get(key) ?? null;
+  }
+
+  private writeLocal(key: string, value: string): void {
+    this.localState.set(key, value);
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.setItem(key, value);
+      }
+    } catch {
+      // restricted webview / headless stub — in-memory map already updated
+    }
+  }
+
+  /** Device-local last-used machine id (falls back once to legacy data.json). */
+  getLastUsedInstanceId(): string | undefined {
+    const stored = this.readLocal(STORAGE_LAST_INSTANCE_KEY);
+    if (stored) return stored;
+    return this.settings.lastUsedInstanceId;
+  }
+
+  setLastUsedInstanceId(id: string): void {
+    if (!id || this.getLastUsedInstanceId() === id) return;
+    this.writeLocal(STORAGE_LAST_INSTANCE_KEY, id);
+  }
+
+  /** Device-local last session cwd (falls back once to legacy data.json). */
+  getLastCwd(): string {
+    const stored = this.readLocal(STORAGE_LAST_CWD_KEY);
+    if (stored !== null && stored !== "") return stored;
+    return this.settings.lastCwd;
+  }
+
+  setLastCwd(cwd: string): void {
+    if (!cwd) return;
+    this.writeLocal(STORAGE_LAST_CWD_KEY, cwd);
   }
 
   /** All live chat views (cross-machine duplicate checks, panel targeting). */
@@ -463,7 +495,6 @@ export default class PiPlugin extends Plugin {
     // URLs may have changed — drop the cached clients and rebuild the default.
     this.clients.clear();
     this.client = this.getClient(null);
-    setApiBase(this.getDefaultInstance().baseUrl);
   }
 
   /** All configured instances (first = default). */

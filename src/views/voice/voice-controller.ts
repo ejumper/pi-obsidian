@@ -269,8 +269,8 @@ export class VoiceController {
   destroy(): void {
     this.unsub?.();
     this.unsub = null;
-    this.tts.stopAndFlush();
-    this.recorder.discard();
+    this.tts.destroy();
+    this.recorder.destroy();
     this.slot = reduceSlot(this.slot, { type: "flush" });
     this.uttIdx.clear();
   }

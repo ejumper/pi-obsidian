@@ -16,6 +16,7 @@
  * the webview).
  */
 import { AudioAmp } from "./audio-amp";
+import { errText, fetchChecked } from "./http";
 import { ChunkCursor, type SpeechChunk } from "./speech-chunker";
 import { sanitizeForSpeech } from "./tts-text";
 
@@ -316,6 +317,20 @@ export class TtsPlayer {
     this.setState("idle");
     // setState dedupes — drop the glow explicitly when we were already idle.
     if (wasIdle && this.amp && this.ampTapped) this.opts.onAmp?.(null);
+  }
+
+  /** Release all ObjectURLs (replay cache included) and close the AudioAmp context. */
+  destroy(): void {
+    this.stopAndFlush();
+    if (this.replayCache) {
+      for (const url of this.replayCache.urls) URL.revokeObjectURL(url);
+      this.replayCache = null;
+    }
+    this.purgeDeferred();
+    this.amp?.destroy();
+    this.amp = null;
+    this.audio = null;
+    this.silentAudio = null;
   }
 
   /**
@@ -621,23 +636,7 @@ export class TtsPlayer {
   }
 }
 
-// ── fetch + WAV helpers (same style as stt.ts; each file self-contained) ──
-
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-/** Network/HTTP failures become plain Errors with a human-readable prefix. */
-async function request(url: string, init: RequestInit, what: string): Promise<Response> {
-  let res: Response;
-  try {
-    res = await fetch(url, init);
-  } catch (err) {
-    throw new Error(`${what}: network error (${errText(err)})`);
-  }
-  if (!res.ok) throw new Error(`${what}: HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`);
-  return res;
-}
+// ── fetch + WAV helpers ──────────────────────────────────────────────────
 
 /** POST one chunk to the speech endpoint; returns wav bytes (RIFF-guarded, see below). */
 const TTS_PATH = "/v1/audio/speech";
@@ -648,7 +647,7 @@ async function synthesizeWav(endpoint: string, text: string): Promise<Blob> {
   const url = endpoint.endsWith(TTS_PATH)
     ? endpoint
     : `${endpoint.replace(/\/+$/, "")}${TTS_PATH}`;
-  const res = await request(
+  const res = await fetchChecked(
     url,
     {
       method: "POST",

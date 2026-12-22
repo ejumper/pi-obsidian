@@ -30,6 +30,11 @@ globalThis.fetch = async (url) => {
     new Response(JSON.stringify(d), { status: 200, headers: { "content-type": "application/json" } });
   if (path.endsWith("/events"))
     return new Response("", { status: 200, headers: { "content-type": "text/event-stream" } });
+  if (path === "/api/home") {
+    return base === BASE_A
+      ? json({ home: "/home/host-a", jumperpediaHome: "/home/host-a/HalfaCloud/Jumperpedia" })
+      : json({ home: "/home/node", jumperpediaHome: "/workspace/Jumperpedia" });
+  }
   if (path.startsWith("/api/agent/"))
     return json({ running: false });
   if (path.startsWith("/api/sessions/"))
@@ -96,6 +101,23 @@ ok(v1.getStore().state.sessionId === null, "machine switch resets the tab to no-
 ok(v1.getInstanceId() === "b", "machine switch rebinds the tab");
 await v1.getStore().openSession("s1");
 ok(hits.every(([b]) => b === BASE_B), `after the switch, requests go to machine B (${JSON.stringify(hits)})`);
+
+// Phase 3: per-machine homeCache — tilde expansion on machine A vs container machine B
+plugin.settings.instances = [
+  { id: "a", name: "Machine A", baseUrl: BASE_A, defaultSessionPath: "~/HalfaCloud/Jumperpedia/Notes" },
+  { id: "b", name: "Machine B", baseUrl: BASE_B, defaultSessionPath: "~/HalfaCloud/Jumperpedia/Notes" },
+];
+const cwdA = await plugin.resolveNewSessionCwd("a");
+const cwdB = await plugin.resolveNewSessionCwd("b");
+ok(cwdA === "/home/host-a/HalfaCloud/Jumperpedia/Notes", `machine A resolves ~ to host-a jumperpediaHome (got ${cwdA})`);
+ok(cwdB === "/workspace/Jumperpedia/Notes", `machine B resolves ~ to container jumperpediaHome without cache poisoning (got ${cwdB})`);
+
+plugin.settings.instances[0].defaultSessionPath = "~/scratch";
+plugin.settings.instances[1].defaultSessionPath = "~/scratch";
+const homeA = await plugin.resolveNewSessionCwd("a");
+const homeB = await plugin.resolveNewSessionCwd("b");
+ok(homeA === "/home/host-a/scratch" && homeB === "/home/node/scratch",
+  `non-Jumperpedia ~ paths resolve per machine (got A=${homeA}, B=${homeB})`);
 
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

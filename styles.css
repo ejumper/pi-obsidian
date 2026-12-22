@@ -1,34 +1,43 @@
-/* pi-obsidian styles — theme-native: use Obsidian CSS variables only, no hardcoded colors. */
+/* pi-obsidian styles — theme-aware tokens on body so both view-attached and
+   body-attached fixed layers (.pi-chat-composer, .pi-voice-pane) inherit them.
+   Opaque surface tokens prevent translucent hover-var compositing artifacts in
+   both dark and light themes. */
 
+body,
+body.theme-dark {
+  --pi-surface: #343434;
+  --pi-surface-border: #4a4a4a;
+  --pi-accent: #0061fe;
+  --pi-accent-hover: #1273ff;
+  --pi-user-bg: #1666e5;
+  --pi-user-text: #ffffff;
+  --pi-tool-ok-bg: #00993a;
+  --pi-tool-ok-border: #00b34a;
+  --pi-tool-err-bg: #a8001c;
+  --pi-tool-err-border: #d65c62;
+  --pi-stop-bg: #a8001c;
+}
 
+body.theme-light {
+  --pi-surface: #e6e6e8;
+  --pi-surface-border: #d0d0d4;
+  --pi-accent: #0055e5;
+  --pi-accent-hover: #1269f5;
+  --pi-user-bg: #1666e5;
+  --pi-user-text: #ffffff;
+  --pi-tool-ok-bg: #008030;
+  --pi-tool-ok-border: #00993a;
+  --pi-tool-err-bg: #b00020;
+  --pi-tool-err-border: #d65c62;
+  --pi-stop-bg: #b00020;
+}
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-/* ---------- chat view (Phase 2: bottom composer) ---------- */
+/* ---------- chat view (bottom composer) ---------- */
 
 .pi-chat {
   display: flex;
   flex-direction: column;
   height: 100%;
-
 }
 
 .pi-chat-bar {
@@ -67,16 +76,27 @@
 }
 
 .pi-chat-size {
-  /* Top-right is context-size only (0.5.17) — nothing else shares the slot.
-     Typography lives in the session-list-era block further down. */
   flex-shrink: 0;
   margin-left: auto;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.pi-chat-size.pi-ctx-warn {
+  color: var(--color-yellow);
+}
+
+.pi-chat-size.pi-ctx-crit {
+  color: var(--text-error);
 }
 
 .pi-chat-transcript {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   /* the transcript ends at the composer top (JS-set content height) — no
      composer reserve padding needed */
   padding: 10px 10px 8px;
@@ -128,7 +148,7 @@
   left: 0;
   width: 28%;
   height: 2px;
-  background: #0061fe; /* user-set 0.4.9: literal accent, matches send button */
+  background: var(--pi-accent);
   animation: pi-bounce 1.6s ease-in-out infinite alternate;
 }
 
@@ -168,8 +188,8 @@
   -webkit-appearance: none;
   /* !important: Obsidian's global form-control styling (and the iOS UA's)
      wins the cascade on textarea background/border at focus — the input must
-     match the button row's grey in every state (0.4.4). */
-  background: #343434 !important; /* user-set 0.4.9: literal — same gray as the button row, no translucent var compositing */
+     match the button row's surface in every state (0.4.4). */
+  background: var(--pi-surface) !important;
   border: none !important;
   box-shadow: none;
   border-radius: var(--radius-m);
@@ -183,7 +203,7 @@
 .pi-chat-input:hover,
 .pi-chat-input:focus,
 .pi-chat-input:focus-visible {
-  background: #343434 !important;
+  background: var(--pi-surface) !important;
   border: none !important;
   outline: none;
   box-shadow: none;
@@ -222,7 +242,7 @@
   border: none;
   box-shadow: none;
   border-radius: var(--pill-radius);
-  background: #343434 !important; /* user-set 0.4.10: !important — the app's global button fill beats plain class rules */
+  background: var(--pi-surface) !important; /* !important — the app's global button fill beats plain class rules */
   color: var(--text-muted);
   cursor: pointer;
   /* iOS UA button styling would otherwise stretch/repaint these */
@@ -261,15 +281,15 @@
   color: var(--text-normal);
 }
 
-/* Send: literal accent; !important defeats the app's global button fill
+/* Send: accent token; !important defeats the app's global button fill
    (the same leak .pi-attach-chip-x fights — it beats plain class rules). */
 .pi-send-btn {
-  background: #0061fe !important;
+  background: var(--pi-accent) !important;
   color: #ffffff;
 }
 
 .pi-send-btn:hover:not(:disabled) {
-  background: #1273ff !important;
+  background: var(--pi-accent-hover) !important;
 }
 
 .pi-send-btn:disabled {
@@ -289,7 +309,7 @@
   border: none;
   box-shadow: none;
   border-radius: var(--pill-radius);
-  background: #A8001C !important; /* 0.4.10: same global button-fill leak */
+  background: var(--pi-stop-bg) !important; /* 0.4.10: same global button-fill leak */
   color: var(--text-on-accent);
   font-size: var(--font-ui-small);
   font-weight: var(--font-semibold);
@@ -309,7 +329,7 @@
   border: none;
   box-shadow: none;
   border-radius: var(--pill-radius);
-  background: #343434 !important; /* user-set 0.4.10: !important — same global button-fill leak */
+  background: var(--pi-surface) !important; /* !important — same global button-fill leak */
   color: var(--text-muted);
   cursor: pointer;
   appearance: none;
@@ -327,42 +347,9 @@
   font-size: var(--font-ui-smaller);
 }
 
-
-
-
-
-
-/* thinking block */
-
-
-
-/* tool-call card */
-
-
-
-
-
-
-
-
-
-/* standalone tool result row */
-
-
-/* diffs */
-
-
-
-
-
-
-
 /* ---------- Mobile keyboard inset ----------
    Published at runtime by attachKeyboardInset (src/views/keyboard.ts) on the
-   view root: --pi-keyboard-inset (soft-keyboard height in px, 0 when closed)
-   and --pi-safe-bottom (max(env(safe-area-inset-bottom), 20px) on mobile,
-   0px on desktop). Consumption for the bottom-composer layout: the composer
-   block uses both (see .pi-chat-composer). */
+   document root: --pi-keyboard-inset (soft-keyboard height in px, 0 when closed). */
 
 /* ---------- diagnostics ---------- */
 
@@ -372,21 +359,6 @@
   font-size: var(--font-ui-smaller);
   white-space: pre-wrap;
   overflow-wrap: break-word;
-}
-
-.pi-chat-size {
-  color: var(--text-faint);
-  font-size: var(--font-ui-smaller);
-  user-select: none;
-  font-variant-numeric: tabular-nums;
-}
-
-.pi-chat-size.pi-ctx-warn {
-  color: var(--color-yellow);
-}
-
-.pi-chat-size.pi-ctx-crit {
-  color: var(--text-error);
 }
 
 /* ---------- session list (sidebar panel) ----------
@@ -915,14 +887,6 @@
   overflow-wrap: anywhere;
 }
 
-
-
-
-
-
-
-
-
 /* ---------- attachment chips ---------- */
 
 .pi-attach-host:empty {
@@ -944,7 +908,7 @@
   padding: 3px 8px;
   border: none;
   border-radius: var(--pill-radius);
-  background: #343434 !important; /* user-set 0.4.10: same leak */
+  background: var(--pi-surface) !important;
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
 }
@@ -996,10 +960,7 @@
   opacity: 0.8;
 }
 
-/* ---------- pi-web rendering compat (T27: verbatim MessageView port) ----------
-   The copied components style themselves with pi-web's CSS variables and
-   these 7 classes from pi-web's globals.css. Map the variables onto the
-   Obsidian theme so the port follows the user's theme automatically. */
+/* ---------- transcript React component theme mapping ---------- */
 
 .pi-transcript-react {
   --text: var(--text-normal);
@@ -1009,7 +970,7 @@
   --bg: var(--background-primary);
   --bg-panel: var(--background-secondary);
   --bg-subtle: var(--background-modifier-hover);
-  --user-bg: #1666e5; /* user-set 0.4.3: opaque, exact */
+  --user-bg: var(--pi-user-bg);
   --font-mono: var(--font-monospace);
 }
 
@@ -1017,6 +978,11 @@
    radii, centered content) leak into pi-web's own button geometry. */
 .pi-transcript-react .markdown-body {
   padding: 0;
+  container-type: normal !important;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  scrollbar-gutter: auto;
 }
 
 .pi-transcript-react button {
@@ -1037,8 +1003,13 @@
 }
 .pi-transcript-react .markdown-body li { margin: 3px 0; padding-left: 2px; }
 
+.pi-transcript-react .markdown-user-message {
+  color: var(--pi-user-text);
+}
+
 .pi-transcript-react .markdown-user-message p {
   white-space: pre-wrap;
+  color: inherit;
 }
 
 .pi-transcript-react .markdown-custom-message {
@@ -1600,18 +1571,11 @@ body.is-mobile .pi-voice-glow {
   pointer-events: auto;
   padding: 8px 18px;
   border-radius: 8px;
-  border: 1px solid #A8001C;
-  background: #A8001C !important;
+  border: 1px solid var(--pi-stop-bg);
+  background: var(--pi-stop-bg) !important;
   color: #ffffff;
   font-weight: 600;
   display: none;
-}
-
-/* Transcript scrolls vertically ONLY (beta5): horizontal content overflow let
-   finger pans scroll the pane's positioning context sideways — the voice
-   overlay (abspos child) slid off-screen with it and gestures went dead. */
-.pi-chat-transcript {
-  overflow-x: hidden;
 }
 
 /* Voice pane is display-only (beta14): no copy/action buttons in the overlay. */

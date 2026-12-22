@@ -15,7 +15,7 @@ Module._load = (id, parent, isMain) =>
   id === "obsidian" ? stub : origLoad(id, parent, isMain);
 
 const require = createRequire(import.meta.url);
-const bundle = require("../dist/main.js");
+const bundle = require("../dist/test-bundle.cjs");
 
 let failures = 0;
 const ok = (cond, label) => {
@@ -42,6 +42,7 @@ const {
   slotView,
   initialSlotState,
   chunkCutAction,
+  VoiceRecorder,
   replyTextMatches,
   currentActivity,
   toolActivity,
@@ -482,6 +483,34 @@ eq(chunkCutAction(21_000, 2_600, false), "none", "no speech yet: never cut");
 eq(chunkCutAction(61_000, 0, true), "cut_now", "ceiling mid-speech: hard cut at the live edge");
 eq(chunkCutAction(61_000, 1_500, true), "cut_silence", "ceiling in silence: cut at the onset instead");
 eq(chunkCutAction(61_000, 0, false), "cut_now", "ceiling without speech (defensive): cut");
+
+// Phase 4 — STT bounded memory: chunk.samples nulled after upload, chunks cleared after stopAndSend.
+{
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    json: async () => ({ text: "transcribed part" }),
+  });
+  try {
+    const rec = new VoiceRecorder({ url: "http://stt.test" });
+    rec.chunks.push(
+      { samples: new Float32Array(2048), text: null, error: null },
+      { samples: new Float32Array(2048), text: null, error: null },
+    );
+    await rec.transcribeLoop();
+    eq(rec.chunks[0].samples, null, "STT nulls chunk 0 PCM samples once text is confirmed");
+    eq(rec.chunks[1].samples, null, "STT nulls chunk 1 PCM samples once text is confirmed");
+    eq(rec.chunks[0].text, "transcribed part", "STT retains confirmed chunk text until stopAndSend");
+    const joined = await rec.stopAndSend();
+    eq(joined, "transcribed part transcribed part", "stopAndSend joins confirmed chunks");
+    eq(rec.chunks.length, 0, "stopAndSend clears chunks array after returning");
+    rec.destroy();
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+}
 
 console.log(failures === 0 ? "\nvoice-mode-check: all green" : `\nvoice-mode-check: ${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

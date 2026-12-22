@@ -1,6 +1,5 @@
-// Transcript glue: renders our grouped transcript units through the verbatim
-// pi-web MessageView components via a React root. The grouping engine lives in
-// ../message-display.ts (rule-for-rule port of pi-web's ChatWindow algorithm).
+// Transcript glue: renders our grouped transcript units through the React
+// MessageView components. The grouping engine lives in ../message-display.ts.
 
 import { useCallback, useState, type MouseEvent } from "react";
 import { useLayoutEffect } from "react";
@@ -8,13 +7,11 @@ import { createRoot, type Root } from "react-dom/client";
 import type { App, Component } from "obsidian";
 import type { AgentMessage } from "../../api/types";
 import type { TranscriptUnit } from "../message-display";
-import type { CompactResultInfo } from "../../state/agent-store";
 import { compactionCaretParts } from "./CompactionDetails";
 import { MessageView } from "./pi-web/MessageView";
 import { ProcessDetailsGroup } from "./pi-web/ProcessDetailsGroup";
-import { setMarkdownContext } from "./pi-web/markdown-context";
-import { setApiBase } from "./pi-web/api-base";
-import { setSpeakController, type SpeakController } from "../speak-context";
+import { TranscriptContext, type TranscriptContextValue } from "./transcript-context";
+import type { SpeakController } from "../speak-context";
 
 export interface TranscriptData {
   units: TranscriptUnit[];
@@ -28,10 +25,9 @@ export interface TranscriptData {
   /** Called after every committed render — ChatView scrolls on session swaps
    *  only once the DOM actually carries the new content. */
   onRendered?: () => void;
-  /** This tab's machine base URL — the React subtree's api shim is a module
-   *  global, so it is re-pointed on every render pass (Phase 13). */
+  /** This tab's machine base URL — provided per root via TranscriptContext. */
   apiBase?: string;
-  /** Read-aloud backend — same module-global re-pointing as apiBase (0.5.6). */
+  /** Read-aloud backend — provided per root via TranscriptContext. */
   speak?: SpeakController;
   /** Run-ending error shown as red session output (0.4.12) */
   runError?: string | null;
@@ -250,17 +246,14 @@ function TranscriptView({ units, streaming, modelNames, cwd, sessionId, onFork, 
         />
       )}
       {runError && (
-        /* pi-obsidian divergence (0.4.12): run-ending errors render as session
-           output — like a model reply but in red text (pi TUI parity) */
+        // Run-ending errors render as red session output (pi TUI parity).
         <div style={{ color: "var(--text-error)", fontSize: 13, lineHeight: 1.65, marginBottom: 16, whiteSpace: "pre-wrap" }}>
           Error: {runError}
         </div>
       )}
       {compacting ? (
-        /* pi-obsidian divergence (0.5.5, user spec): a live compaction shows a
-           plain-text "Compacting..." line at the session tail — model-reply
-           styling, no bubble. On completion it vanishes: the caret unit now
-           renders inline at the seam (0.5.33) where it replaces this line. */
+        // Live compaction shows a plain-text "Compacting..." tail line; on
+        // completion the inline seam caret replaces it.
         <div style={{ color: "var(--text-normal)", fontSize: 15, lineHeight: 1.65, marginBottom: 16 }}>
           Compacting...
         </div>
@@ -271,12 +264,16 @@ function TranscriptView({ units, streaming, modelNames, cwd, sessionId, onFork, 
 
 export class TranscriptRenderer {
   private root: Root | null = null;
+  private readonly app: App;
+  private readonly sourcePath: string;
+  private ctxValue: TranscriptContextValue | null = null;
 
   constructor(
     container: HTMLElement,
-    ctx: { app: App; sourcePath: string; component: Component }
+    ctx: { app: App; sourcePath: string; component?: Component }
   ) {
-    setMarkdownContext(ctx.app, ctx.sourcePath, ctx.component);
+    this.app = ctx.app;
+    this.sourcePath = ctx.sourcePath;
     try {
       this.root = createRoot(container);
     } catch {
@@ -286,11 +283,25 @@ export class TranscriptRenderer {
   }
 
   update(data: TranscriptData): void {
-    // The api shim is a module global — re-point it every pass so two tabs on
-    // different machines don't race it (Phase 13).
-    if (data.apiBase) setApiBase(data.apiBase);
-    if (data.speak) setSpeakController(data.speak);
-    this.root?.render(<TranscriptView {...data} />);
+    const apiBase = data.apiBase ?? "";
+    const speak = data.speak ?? null;
+    if (
+      !this.ctxValue ||
+      this.ctxValue.apiBase !== apiBase ||
+      this.ctxValue.speak !== speak
+    ) {
+      this.ctxValue = {
+        app: this.app,
+        sourcePath: this.sourcePath,
+        apiBase,
+        speak,
+      };
+    }
+    this.root?.render(
+      <TranscriptContext.Provider value={this.ctxValue}>
+        <TranscriptView {...data} />
+      </TranscriptContext.Provider>
+    );
   }
 
   unmount(): void {
